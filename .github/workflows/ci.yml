@@ -10,7 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  # A retry of an older commit must not cancel checks for the current PR head.
+  group: ${{ github.run_attempt != '1' && format('ci-retry-{0}', github.run_id) || format('ci-head-{0}', github.event.pull_request.number || github.sha) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
