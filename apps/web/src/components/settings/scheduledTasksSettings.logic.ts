@@ -461,33 +461,35 @@ export function scheduledTaskDefaultModel(
   project: (LegacyProjectSettingsFields & { readonly id: ProjectId }) | null,
   entries: readonly ProviderInstanceEntry[],
 ): ModelSelection | null {
-  const available = entries.filter(
+  const enabled = entries.filter((entry) => entry.enabled);
+  const runnable = enabled.filter(
     (entry) =>
-      entry.enabled &&
-      entry.installed &&
-      entry.isAvailable &&
-      entry.snapshot.auth.status !== "unauthenticated",
+      entry.installed && entry.isAvailable && entry.snapshot.auth.status !== "unauthenticated",
   );
   const configured = resolveProjectSettings(settings, project?.id ?? null, project).settings
     .defaultModelSelection;
-  for (const selection of [configured, settings.defaultModelSelection]) {
-    if (
-      selection &&
-      available.some(
-        (entry) =>
-          entry.instanceId === selection.instanceId &&
-          entry.models.find((model) => model.slug === selection.model)?.isLegacy !== true,
+  // Saving a profile or task does not require the provider to be ready to run.
+  for (const candidates of [runnable, enabled]) {
+    for (const selection of [configured, settings.defaultModelSelection]) {
+      if (
+        selection &&
+        candidates.some(
+          (entry) =>
+            entry.instanceId === selection.instanceId &&
+            entry.models.find((model) => model.slug === selection.model)?.isLegacy !== true,
+        )
       )
-    )
-      return selection;
+        return selection;
+    }
+    const models = candidates.flatMap((entry) =>
+      entry.models
+        .filter((model) => !model.isLegacy)
+        .map((model) => ({ instanceId: entry.instanceId, model })),
+    );
+    const fallback = models.find(({ model }) => model.isDefault) ?? models[0];
+    if (fallback) return { instanceId: fallback.instanceId, model: fallback.model.slug };
   }
-  const models = available.flatMap((entry) =>
-    entry.models
-      .filter((model) => !model.isLegacy)
-      .map((model) => ({ instanceId: entry.instanceId, model })),
-  );
-  const fallback = models.find(({ model }) => model.isDefault) ?? models[0];
-  return fallback ? { instanceId: fallback.instanceId, model: fallback.model.slug } : null;
+  return null;
 }
 
 /**

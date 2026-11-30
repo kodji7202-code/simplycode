@@ -419,6 +419,59 @@ describe("scheduled task model defaults", () => {
       }),
     ).toEqual(environmentSelection);
   });
+
+  it("uses an enabled provider's catalog default before sign-in when none can run", () => {
+    const providers = config.providers.map((provider) => ({
+      ...provider,
+      installed: false,
+      availability: "unavailable" as const,
+      status: "warning" as const,
+      auth: { status: "unauthenticated" as const },
+    }));
+    const offlineConfig = {
+      ...config,
+      settings: { ...config.settings, defaultModelSelection: null },
+      providers,
+    };
+    expect(resolve(offlineConfig, null)).toEqual({ instanceId, model: "catalog-default" });
+    expect(
+      resolve(
+        {
+          ...offlineConfig,
+          providers: providers.map((provider) => ({ ...provider, enabled: false })),
+        },
+        null,
+      ),
+    ).toBeNull();
+    expect(
+      resolve(
+        { ...offlineConfig, providers: providers.map((provider) => ({ ...provider, models: [] })) },
+        null,
+      ),
+    ).toBeNull();
+  });
+
+  it("prefers a runnable model over a configured provider that needs sign-in", () => {
+    const readyProvider = config.providers[0]!;
+    const offlineInstanceId = ProviderInstanceId.make("offline");
+    const offlineSelection = { instanceId: offlineInstanceId, model: "project-model" };
+    expect(
+      resolve(
+        {
+          ...config,
+          providers: [
+            {
+              ...readyProvider,
+              instanceId: offlineInstanceId,
+              auth: { status: "unauthenticated" },
+            },
+            readyProvider,
+          ],
+        },
+        { id: projectId, defaultModelSelection: offlineSelection },
+      ),
+    ).toEqual(environmentSelection);
+  });
 });
 
 it("rejects dedupe templates without a request placeholder", () => {
