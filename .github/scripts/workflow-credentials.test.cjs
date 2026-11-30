@@ -27,6 +27,11 @@ function jobs(path) {
 }
 
 const steps = (block) => block.split(/^ {4,6}- /m).slice(1);
+const stepScript = (block, name) =>
+  steps(block)
+    .find((step) => step.startsWith(`name: ${name}\n`))
+    .split(/^        run: \|\n/m)[1]
+    .replace(/^ {10}/gm, "");
 const runsProjectCode = (block) =>
   /setup-vp@|setup-ci-deps|eas-local-build|expo-github-action|\b(?:vp|pnpm|npm|npx|eas) /.test(
     block,
@@ -229,13 +234,8 @@ test("omitting Apple Silicon is an explicit manual release option", () => {
 
 test("release asset checks and notes match the selected macOS architectures", () => {
   const release = jobs("workflows/release.yml").release;
-  const script = (name) =>
-    steps(release)
-      .find((step) => step.startsWith(`name: ${name}\n`))
-      .split(/^        run: \|\n/m)[1]
-      .replace(/^ {10}/gm, "");
-  const prepare = script("Prepare release assets");
-  const notes = script("Write release notes");
+  const prepare = stepScript(release, "Prepare release assets");
+  const notes = stepScript(release, "Write release notes");
   const intel = "SimplyCode-9.0.0-x64.dmg";
   const arm = "SimplyCode-9.0.0-arm64.dmg";
 
@@ -288,6 +288,51 @@ test("release asset checks and notes match the selected macOS architectures", ()
   run({ skipArm: true, dmgs: [intel] });
   run({ skipArm: false, dmgs: [intel, arm], missing: arm });
   run({ skipArm: true, dmgs: [intel], missing: intel });
+});
+
+test("Intel-only publication refuses to change a release that already has an Apple Silicon DMG", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "simplycode-republish-"));
+  try {
+    const assets = join(cwd, "release-assets");
+    mkdirSync(assets);
+    writeFileSync(join(assets, "SimplyCode-9.0.0-x64.dmg"), "Intel fixture");
+    const release = jobs("workflows/release.yml").release;
+    writeFileSync(
+      join(cwd, "step.sh"),
+      `gh() {
+        case "$2" in
+          view) printf '%s\\n' "$PUBLISHED_ASSET" ;;
+          *) printf 'write:%s\\n' "$2" ;;
+        esac
+      }
+      ${stepScript(release, "Publish GitHub release")}`,
+    );
+    const publish = (asset) => {
+      const result = spawnSync("bash", ["step.sh"], {
+        cwd,
+        encoding: "utf8",
+        env: {
+          ...process.env,
+          GITHUB_REPOSITORY: "test/repo",
+          TAG: "v9.0.0",
+          TITLE: "fixture",
+          SKIP_MAC_ARM64: "true",
+          PUBLISHED_ASSET: asset,
+        },
+      });
+      assert.ifError(result.error);
+      return result;
+    };
+    const refused = publish("SimplyCode-9.0.0-arm64.dmg");
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /already includes an Apple Silicon DMG/);
+    assert.equal(refused.stdout, "");
+    const allowed = publish("SimplyCode-9.0.0-x64.dmg");
+    assert.equal(allowed.status, 0, allowed.stdout + allowed.stderr);
+    assert.deepEqual(allowed.stdout.trim().split(/\r?\n/), ["write:upload", "write:edit"]);
+  } finally {
+    rmSync(cwd, { recursive: true, force: true });
+  }
 });
 
 test("the version override token covers this repository only", () => {

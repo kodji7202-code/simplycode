@@ -430,6 +430,13 @@ jobs:
             exit 1
           fi
           if gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if [[ "$SKIP_MAC_ARM64" == true ]]; then
+              published_assets="$(gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')"
+              if grep -Fxq "SimplyCode-${TAG#v}-arm64.dmg" <<< "$published_assets"; then
+                echo "Release $TAG already includes an Apple Silicon DMG. Use a new version for an Intel-only release." >&2
+                exit 1
+              fi
+            fi
             gh release upload "$TAG" -R "$GITHUB_REPOSITORY" "${assets[@]}" --clobber
             gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --title "$TITLE" --notes-file ../release-notes.md
           else
