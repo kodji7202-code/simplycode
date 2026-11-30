@@ -1,4 +1,4 @@
-import { apiUrl, selectDownloads, macCopy } from "./releases.mjs";
+import { apiUrl, selectDownloads, macCopy, releasePageUrl } from "./releases.mjs";
 
 function updateRelease(release) {
   const downloads = selectDownloads(release);
@@ -14,6 +14,9 @@ function updateRelease(release) {
   });
   document.querySelectorAll("[data-version]").forEach((label) => {
     label.textContent = release.tag_name;
+  });
+  document.querySelectorAll("[data-release]").forEach((link) => {
+    link.href = releasePageUrl(release);
   });
   const mac = macCopy(downloads);
   document.querySelector('[data-availability="windows"]').textContent = downloads.windows

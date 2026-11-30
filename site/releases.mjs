@@ -1,6 +1,9 @@
 export const repository = "kodji7202-code/simplycode";
-export const latestUrl = `https://github.com/${repository}/releases/latest`;
 export const apiUrl = `https://api.github.com/repos/${repository}/releases/latest`;
+
+export function releasePageUrl(release) {
+  return `https://github.com/${repository}/releases/tag/${encodeURIComponent(release.tag_name)}`;
+}
 
 export function selectDownloads(release) {
   if (!release || typeof release.tag_name !== "string" || !Array.isArray(release.assets)) {

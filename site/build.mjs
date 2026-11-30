@@ -1,6 +1,6 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodeURL from "node:url";
-import { apiUrl, selectDownloads, macCopy } from "./releases.mjs";
+import { apiUrl, selectDownloads, macCopy, releasePageUrl } from "./releases.mjs";
 
 const root = new URL("./", import.meta.url);
 const output = new URL("./dist/", root);
@@ -28,6 +28,7 @@ const escape = (value) =>
 const href = (url) => (url ? `href="${escape(url)}"` : 'aria-disabled="true"');
 const values = {
   version: escape(release.tag_name),
+  releaseUrl: escape(releasePageUrl(release)),
   windowsHref: href(downloads.windows),
   windowsStatus: downloads.windows ? "PREVIEW AVAILABLE" : "NOT IN THIS RELEASE YET",
   macArmHref: href(downloads["mac-arm64"]),

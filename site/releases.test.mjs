@@ -1,7 +1,7 @@
 import * as NodeTest from "node:test";
 import * as NodeAssert from "node:assert/strict";
 import * as NodeFSP from "node:fs/promises";
-import { selectDownloads, macCopy, repository } from "./releases.mjs";
+import { selectDownloads, macCopy, repository, releasePageUrl } from "./releases.mjs";
 
 const url = (name) => `https://github.com/${repository}/releases/download/v9.0.0/${name}`;
 const release = (names) => ({
@@ -46,6 +46,25 @@ NodeTest.test("a single Mac architecture does not enable the other one", () => {
   NodeAssert.equal(selected["mac-x64"], undefined);
   NodeAssert.equal(selected.windows, undefined);
 });
+
+NodeTest.test(
+  "generated notes and checksums stay on the installers' release when refresh is unavailable",
+  async () => {
+    await import("./build.mjs");
+    const snapshot = JSON.parse(
+      await NodeFSP.readFile(new URL("./release.json", import.meta.url), "utf8"),
+    );
+    const html = await NodeFSP.readFile(new URL("./dist/index.html", import.meta.url), "utf8");
+    const links = [...html.matchAll(/data-release href="([^"]+)"/g)].map((match) => match[1]);
+    NodeAssert.equal(links.length, 3);
+    NodeAssert.deepEqual(links, Array(3).fill(releasePageUrl(snapshot)));
+    NodeAssert.match(html, /releases\/download\/v0\.1\.1\/SimplyCode-0\.1\.1-x64\.exe/);
+    NodeAssert.doesNotMatch(
+      html,
+      /href="https:\/\/github\.com\/kodji7202-code\/simplycode\/releases\/latest"/,
+    );
+  },
+);
 
 NodeTest.test("does not link untrusted asset hosts, other repositories, or malformed data", () => {
   const data = release(["SimplyCode-9.0.0-x64.exe"]);
