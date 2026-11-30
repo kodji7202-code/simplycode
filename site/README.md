@@ -23,7 +23,9 @@ The browser also refreshes available downloads, keeping the generated links if
 GitHub is unavailable.
 
 The **SimplyCode website** workflow checks PRs and publishes main to GitHub Pages.
-It also rebuilds on release publication/edits and daily for assets uploaded later.
+It also rebuilds on release publication/edits, after a successful **Release**
+workflow (including releases published with `GITHUB_TOKEN`), and daily for assets
+uploaded later.
 In repository **Settings → Pages → Build and deployment**, select **GitHub Actions**
 as the source before the first deployment.
 

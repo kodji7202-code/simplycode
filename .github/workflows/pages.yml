@@ -8,6 +8,10 @@ on:
     paths: ["site/**", "assets/brand/simplycode-logo.png", ".github/workflows/pages.yml"]
   release:
     types: [published, edited]
+  # Releases created with GITHUB_TOKEN do not emit another workflow's release event.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
   schedule:
     - cron: "23 6 * * *"
   workflow_dispatch:
@@ -21,6 +25,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
