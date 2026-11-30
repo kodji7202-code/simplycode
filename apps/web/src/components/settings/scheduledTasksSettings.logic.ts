@@ -15,7 +15,6 @@ import {
   type ModelSelection,
   type RuntimeMode,
   type ProviderInteractionMode,
-  type ServerSettings,
   type ThreadId,
 } from "@t3tools/contracts";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
@@ -27,7 +26,7 @@ import {
   type WebhookFilterDraft,
 } from "@t3tools/client-runtime/scheduled-task-webhook";
 import { scheduleTimeZoneLabel } from "@t3tools/client-runtime/scheduled-task-time-zone";
-import type { TimestampFormat } from "@t3tools/contracts/settings";
+import type { TimestampFormat, UnifiedSettings } from "@t3tools/contracts/settings";
 import { msg } from "gt-react";
 
 import {
@@ -35,7 +34,9 @@ import {
   type LegacyProjectSettingsFields,
 } from "@t3tools/shared/projectSettings";
 import { getActiveLocale, m, type MessageResolver } from "../../i18n/messages";
+import { getAppModelOptionsForInstance } from "../../modelSelection";
 import type { ProviderInstanceEntry } from "../../providerInstances";
+import { isRuntimeModelDefaultAlias } from "../../providerModels";
 import { formatDateTimeTimestamp, formatTimeOfDay } from "../../timestampFormat";
 
 import type { ResolvedSettingsScope } from "./settingsScope";
@@ -457,7 +458,7 @@ export function scheduledTaskDestinationThreads(
 }
 
 export function scheduledTaskDefaultModel(
-  settings: ServerSettings,
+  settings: UnifiedSettings,
   project: (LegacyProjectSettingsFields & { readonly id: ProjectId }) | null,
   entries: readonly ProviderInstanceEntry[],
 ): ModelSelection | null {
@@ -471,18 +472,22 @@ export function scheduledTaskDefaultModel(
   // Saving a profile or task does not require the provider to be ready to run.
   for (const candidates of [runnable, enabled]) {
     for (const selection of [configured, settings.defaultModelSelection]) {
+      if (!selection) continue;
+      const entry = candidates.find((candidate) => candidate.instanceId === selection.instanceId);
+      if (!entry) continue;
       if (
-        selection &&
-        candidates.some(
-          (entry) =>
-            entry.instanceId === selection.instanceId &&
-            entry.models.find((model) => model.slug === selection.model)?.isLegacy !== true,
-        )
+        getAppModelOptionsForInstance(settings, entry, selection.model).some(
+          (model) => model.slug === selection.model && !model.isLegacy,
+        ) ||
+        (isRuntimeModelDefaultAlias(entry.driverKind, selection.model) &&
+          !settings.providerModelPreferences[entry.instanceId]?.hiddenModels.includes(
+            selection.model,
+          ))
       )
         return selection;
     }
     const models = candidates.flatMap((entry) =>
-      entry.models
+      getAppModelOptionsForInstance(settings, entry)
         .filter((model) => !model.isLegacy)
         .map((model) => ({ instanceId: entry.instanceId, model })),
     );

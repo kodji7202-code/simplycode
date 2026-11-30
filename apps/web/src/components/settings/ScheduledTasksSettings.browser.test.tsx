@@ -328,6 +328,12 @@ describe("ScheduledTasksSettings", () => {
   it("saves a disabled task with its displayed default model before provider sign-in", async () => {
     setup();
     const modelSelection = { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" };
+    state.settings = {
+      ...state.settings,
+      providerModelPreferences: {
+        [modelSelection.instanceId]: { hiddenModels: ["hidden-default"], modelOrder: [] },
+      },
+    };
     state.providers = Atom.make<ReadonlyArray<ServerProvider>>([
       {
         instanceId: modelSelection.instanceId,
@@ -339,6 +345,13 @@ describe("ScheduledTasksSettings", () => {
         auth: { status: "unauthenticated" },
         checkedAt: "2026-11-03T00:00:00.000Z",
         models: [
+          {
+            slug: "hidden-default",
+            name: "Hidden default",
+            isCustom: false,
+            isDefault: true,
+            capabilities: null,
+          },
           { slug: modelSelection.model, name: "GPT-5.4", isCustom: false, capabilities: null },
         ],
         skills: [],
