@@ -33,6 +33,7 @@ import {
   resolveProjectSettings,
   type LegacyProjectSettingsFields,
 } from "@t3tools/shared/projectSettings";
+import { resolveSelectableModel } from "@t3tools/shared/model";
 import { getActiveLocale, m, type MessageResolver } from "../../i18n/messages";
 import { getAppModelOptionsForInstance } from "../../modelSelection";
 import type { ProviderInstanceEntry } from "../../providerInstances";
@@ -475,16 +476,20 @@ export function scheduledTaskDefaultModel(
       if (!selection) continue;
       const entry = candidates.find((candidate) => candidate.instanceId === selection.instanceId);
       if (!entry) continue;
-      if (
-        getAppModelOptionsForInstance(settings, entry, selection.model).some(
-          (model) => model.slug === selection.model && !model.isLegacy,
-        ) ||
-        (isRuntimeModelDefaultAlias(entry.driverKind, selection.model) &&
+      if (isRuntimeModelDefaultAlias(entry.driverKind, selection.model)) {
+        if (
           !settings.providerModelPreferences[entry.instanceId]?.hiddenModels.includes(
             selection.model,
-          ))
-      )
-        return selection;
+          )
+        )
+          return selection;
+        continue;
+      }
+      const models = getAppModelOptionsForInstance(settings, entry, selection.model);
+      const model = resolveSelectableModel(entry.driverKind, selection.model, models);
+      if (model !== null && !models.find((option) => option.slug === model)?.isLegacy) {
+        return model === selection.model ? selection : { ...selection, model };
+      }
     }
     const models = candidates.flatMap((entry) =>
       getAppModelOptionsForInstance(settings, entry)

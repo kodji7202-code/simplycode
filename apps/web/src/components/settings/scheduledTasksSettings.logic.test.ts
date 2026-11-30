@@ -394,7 +394,13 @@ describe("scheduled task model defaults", () => {
             capabilities: null,
           },
           { slug: "environment-model", name: "Environment", isCustom: false, capabilities: null },
-          { slug: "project-model", name: "Project", isCustom: false, capabilities: null },
+          {
+            slug: "project-model",
+            name: "Project",
+            aliases: ["project-alias"],
+            isCustom: false,
+            capabilities: null,
+          },
         ],
         skills: [],
         slashCommands: [],
@@ -495,6 +501,15 @@ describe("scheduled task model defaults", () => {
       })),
     };
     expect(resolve(hiddenDefaults, null)).toEqual({ instanceId, model: "first-model" });
+  });
+
+  it("uses the visible model behind a configured project alias", () => {
+    expect(
+      resolve(config, {
+        id: projectId,
+        defaultModelSelection: { instanceId, model: "project-alias" },
+      }),
+    ).toEqual(projectSelection);
   });
 });
 
