@@ -207,20 +207,87 @@ test("macOS release builds use standard runners without signing secrets", () => 
   assert.match(mac, /target: dmg/);
   assert.match(mac, /arch: \$\{\{ matrix\.arch \}\}/);
   assert.match(mac, /cli_archive: false/);
-  assert.match(mac, /launch_check: \$\{\{ matrix\.launch_check \}\}/);
-  assert.match(mac, /launch_check: true/);
+  assert.match(mac, /launch_check: \$\{\{ matrix\.arch == 'arm64' \}\}/);
   assert.doesNotMatch(mac, /^ {4}secrets:/m);
   assert.doesNotMatch(mac, /CSC_LINK|APPLE_API|MACOS_PROVISIONING_PROFILE/);
 });
 
-test("the release validates and checksums both macOS DMGs", () => {
-  const release = jobs("workflows/release.yml").release;
-  assert.ok(release.includes('"SimplyCode-${VERSION}-arm64.dmg"'));
-  assert.ok(release.includes('"SimplyCode-${VERSION}-x64.dmg"'));
-  assert.ok(
-    release.includes('sha256sum "${installers[@]}" "${mac_dmgs[@]}" "${archives[@]}" > SHA256SUMS'),
+test("omitting Apple Silicon is an explicit manual release option", () => {
+  const workflow = read("workflows/release.yml");
+  assert.match(
+    workflow,
+    /^      skip_mac_arm64:\n        description: [^\n]+\n        required: false\n        default: false\n        type: boolean$/m,
   );
-  assert.ok(release.includes("rm -f latest-mac*.yml"));
+  const { desktop_mac: mac, release } = jobs("workflows/release.yml");
+  assert.ok(mac.includes(`fromJSON(inputs.skip_mac_arm64 && '["x64"]' || '["arm64","x64"]')`));
+  assert.match(release, /SKIP_MAC_ARM64: \$\{\{ inputs\.skip_mac_arm64 == true \}\}/);
+  assert.match(
+    release,
+    /needs: \[prepare, build_bundle, cli_linux_x64, desktop_mac, desktop_win_x64\]/,
+  );
+});
+
+test("release asset checks and notes match the selected macOS architectures", () => {
+  const release = jobs("workflows/release.yml").release;
+  const script = (name) =>
+    steps(release)
+      .find((step) => step.startsWith(`name: ${name}\n`))
+      .split(/^        run: \|\n/m)[1]
+      .replace(/^ {10}/gm, "");
+  const prepare = script("Prepare release assets");
+  const notes = script("Write release notes");
+  const intel = "SimplyCode-9.0.0-x64.dmg";
+  const arm = "SimplyCode-9.0.0-arm64.dmg";
+
+  const run = ({ skipArm, dmgs, missing }) => {
+    const cwd = mkdtempSync(join(tmpdir(), "simplycode-release-assets-"));
+    try {
+      const assets = join(cwd, "release-assets");
+      mkdirSync(assets);
+      for (const name of [
+        "SimplyCode-9.0.0-x64.exe",
+        "t3-9.0.0-linux-x64.tar.gz",
+        "t3-9.0.0-win32-x64.zip",
+        "latest-win-x64.yml",
+        "latest-mac.yml",
+        ...dmgs,
+      ]) {
+        if (name !== missing) writeFileSync(join(assets, name), name);
+      }
+      const env = { ...process.env, VERSION: "9.0.0", SKIP_MAC_ARM64: String(skipArm) };
+      const execute = (script) => {
+        writeFileSync(join(cwd, "step.sh"), script);
+        return spawnSync("bash", ["step.sh"], { cwd, env, encoding: "utf8" });
+      };
+      const result = execute(prepare);
+      assert.ifError(result.error);
+      if (missing) {
+        assert.equal(result.status, 1);
+        assert.match(result.stderr, /Missing expected macOS DMG:/);
+        assert.ok(result.stderr.includes(missing));
+        return;
+      }
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      const sums = readFileSync(join(assets, "SHA256SUMS"), "utf8");
+      assert.ok(sums.includes(intel));
+      assert.equal(sums.includes(arm), !skipArm);
+      assert.ok(!sums.includes("latest-mac.yml"));
+      const write = execute(notes);
+      assert.ifError(write.error);
+      assert.equal(write.status, 0, write.stdout + write.stderr);
+      const markdown = readFileSync(join(cwd, "release-notes.md"), "utf8");
+      assert.ok(markdown.includes(intel));
+      assert.equal(markdown.includes(arm), !skipArm);
+      assert.equal(markdown.includes("does not include an Apple Silicon DMG"), skipArm);
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  };
+
+  run({ skipArm: false, dmgs: [intel, arm] });
+  run({ skipArm: true, dmgs: [intel] });
+  run({ skipArm: false, dmgs: [intel, arm], missing: arm });
+  run({ skipArm: true, dmgs: [intel], missing: intel });
 });
 
 test("the version override token covers this repository only", () => {
