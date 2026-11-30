@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
-import { fetchLatestRelease, RELEASES_URL, updateReleaseAssetLinks } from "./releases";
+import {
+  fetchLatestRelease,
+  NIGHTLY_RELEASES_URL,
+  RELEASES_URL,
+  updateReleaseAssetLinks,
+} from "./releases";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -43,7 +48,7 @@ describe("download page release links", () => {
     }
   });
 
-  it("clears a previous channel's download while the new release loads or if it fails", () => {
+  it("clears a previous channel's download while the new release loads", () => {
     const intel = assetLink("x64.dmg");
     const name = "SimplyCode-0.1.13-x64.dmg";
     const url = `${RELEASES_URL}/download/v0.1.13/${name}`;
@@ -53,6 +58,19 @@ describe("download page release links", () => {
     updateReleaseAssetLinks([intel]);
     expect(intel.attributes).toEqual(new Map([["aria-disabled", "true"]]));
   });
+
+  it.each([RELEASES_URL, NIGHTLY_RELEASES_URL])(
+    "re-enables all asset links with the channel fallback %s after a fetch failure",
+    (fallback) => {
+      const links = [assetLink("x64.dmg"), assetLink("amd64.deb"), assetLink("arm64.dmg")];
+
+      updateReleaseAssetLinks(links, undefined, fallback);
+
+      for (const link of links) {
+        expect(link.attributes).toEqual(new Map([["href", fallback]]));
+      }
+    },
+  );
 });
 
 describe("fetchLatestRelease", () => {

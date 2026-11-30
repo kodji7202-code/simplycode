@@ -248,7 +248,9 @@ const imageProps = {
       if (release.html_url) changelogLink.href = release.html_url;
       updateReleaseAssetLinks(cards, release.assets);
     } catch {
-      if (page.dataset.channel === channel) versionLabel.textContent = page.dataset.releasesFallback!;
+      if (page.dataset.channel !== channel) return;
+      versionLabel.textContent = page.dataset.releasesFallback!;
+      updateReleaseAssetLinks(cards, undefined, fallback);
     }
   }
 
