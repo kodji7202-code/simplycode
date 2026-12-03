@@ -6,6 +6,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
 import type * as Scope from "effect/Scope";
 
 import * as ServerConfig from "../config.ts";
@@ -41,7 +42,7 @@ const fakeSchedulerLayer = (fake: FakeScheduler) =>
       Effect.gen(function* () {
         yield* Ref.update(fake.upserts, (list) => [...list, input as Record<string, unknown>]);
         const id = `task-${(yield* Ref.get(fake.upserts)).length}`;
-        const task = { id };
+        const task = { id, ...(input as object) };
         yield* Ref.update(fake.tasks, (list) => [...list, task]);
         return { task: task as never };
       }),
@@ -59,6 +60,7 @@ const settingsLayer = (enabled: boolean) =>
       ...DEFAULT_SERVER_SETTINGS,
       botMemoryDreamingEnabled: enabled,
     }),
+    subscribeChanges: Effect.succeed(Stream.never),
   });
 
 const withDreaming = <A, E>(

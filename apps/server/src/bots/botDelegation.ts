@@ -24,6 +24,7 @@ export function botDelegateTaskInput(input: {
   readonly bot: Bot;
   readonly soul: string;
   readonly memory: string;
+  readonly user?: string | undefined;
   readonly skills: BotInstructionsSkills;
   readonly skillsDir: string;
   /** The teams the bot leads, for the team section of its instructions. */
@@ -31,7 +32,17 @@ export function botDelegateTaskInput(input: {
   readonly input: BotsMcpDelegateToBotInput;
   readonly callerRuntimeMode: RuntimeMode;
 }): OrchestratorMcpDelegateTaskInput {
-  const { bot, soul, memory, skills, skillsDir, teams, input: request, callerRuntimeMode } = input;
+  const {
+    bot,
+    soul,
+    memory,
+    user,
+    skills,
+    skillsDir,
+    teams,
+    input: request,
+    callerRuntimeMode,
+  } = input;
   const botMode = botRuntimeMode(bot.approvalMode);
   const runtimeMode =
     runtimeModeRank(botMode) <= runtimeModeRank(callerRuntimeMode) ? botMode : callerRuntimeMode;
@@ -41,6 +52,7 @@ export function botDelegateTaskInput(input: {
       botInstructions({
         soul,
         memory,
+        ...(user === undefined ? {} : { user }),
         skills,
         skillsDir,
         ...(teams === undefined ? {} : { teams }),

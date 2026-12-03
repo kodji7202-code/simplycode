@@ -6,6 +6,7 @@ import { type Bot } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
+import * as Equal from "effect/Equal";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
@@ -85,33 +86,51 @@ export const layer = Layer.effect(
         mapping !== undefined && tasks !== undefined
           ? tasks.tasks.find((task) => task.id === mapping.scheduledTaskId)
           : undefined;
-      if (existing !== undefined) return;
-      if (mapping !== undefined) {
-        yield* store.remove(bot.id as string).pipe(Effect.ignore);
-      }
-      const now = DateTime.formatIso(yield* DateTime.now);
-      const mutation = yield* scheduledTasks
-        .upsert({
-          title: `${bot.name}: memory dreaming`,
-          prompt: DREAM_PROMPT,
-          enabled: true,
-          schedule: { type: "fixed_time", timeOfDay: DREAM_TIME_OF_DAY },
-          projectId: bot.projectId,
-          botId: bot.id,
-          workspaceStrategy: bot.workspaceStrategy,
-          modelSelection: bot.modelSelection,
-          runtimeMode: "approval-required",
-          interactionMode: bot.interactionMode,
-        })
-        .pipe(
+      const upsertInput = {
+        title: `${bot.name}: memory dreaming`,
+        prompt: DREAM_PROMPT,
+        enabled: true,
+        schedule: { type: "fixed_time", timeOfDay: DREAM_TIME_OF_DAY },
+        projectId: bot.projectId,
+        botId: bot.id,
+        workspaceStrategy: bot.workspaceStrategy,
+        modelSelection: bot.modelSelection,
+        runtimeMode: "approval-required",
+        interactionMode: bot.interactionMode,
+      } as const;
+      if (existing !== undefined) {
+        // The task exists, but the bot may have drifted since it was created:
+        // keep the nightly run on the bot's current project, model and workspace.
+        const drifted =
+          existing.projectId !== bot.projectId ||
+          !Equal.equals(existing.modelSelection, bot.modelSelection) ||
+          !Equal.equals(existing.workspaceStrategy, bot.workspaceStrategy) ||
+          existing.interactionMode !== bot.interactionMode;
+        if (!drifted) return;
+        yield* scheduledTasks.upsert({ ...upsertInput, id: existing.id }).pipe(
           Effect.tapError((error) =>
-            Effect.logWarning("Could not create the dreaming task", {
+            Effect.logWarning("Could not update the dreaming task", {
               botId: bot.id,
               message: error.message,
             }),
           ),
-          Effect.result,
+          Effect.ignore,
         );
+        return;
+      }
+      if (mapping !== undefined) {
+        yield* store.remove(bot.id as string).pipe(Effect.ignore);
+      }
+      const now = DateTime.formatIso(yield* DateTime.now);
+      const mutation = yield* scheduledTasks.upsert(upsertInput).pipe(
+        Effect.tapError((error) =>
+          Effect.logWarning("Could not create the dreaming task", {
+            botId: bot.id,
+            message: error.message,
+          }),
+        ),
+        Effect.result,
+      );
       if (Result.isFailure(mutation)) return;
       yield* store
         .write({
@@ -146,6 +165,17 @@ export const layer = Layer.effect(
       Stream.debounce(Duration.seconds(1)),
       Stream.runForEach(() => reconcile().pipe(Effect.ignore)),
       Effect.forkScoped,
+    );
+
+    // Toggling the dreaming setting must start or stop the nightly tasks too.
+    yield* settings.subscribeChanges.pipe(
+      Effect.flatMap((changes) =>
+        changes.pipe(
+          Stream.debounce(Duration.seconds(1)),
+          Stream.runForEach(() => reconcile().pipe(Effect.ignore)),
+          Effect.forkScoped,
+        ),
+      ),
     );
 
     return DreamingService.of({ reconcile });

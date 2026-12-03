@@ -112,8 +112,18 @@ export const layer = Layer.effect(
           const existing = yield* fileSystem.readFileString(file).pipe(Effect.result);
           const prior = Result.isSuccess(existing) ? existing.success : "";
           const next = prior.length === 0 ? `${line}\n` : `${prior.replace(/\n*$/, "\n")}${line}\n`;
+          // A crash mid-write must never lose earlier notes: write a sibling
+          // temp file and rename over, so the daily log is never truncated.
+          const tmp = `${file}.tmp`;
           yield* fileSystem
-            .writeFileString(file, next)
+            .writeFileString(tmp, next)
+            .pipe(
+              Effect.mapError((cause) =>
+                noteError("Could not write the memory note.", input.botId, cause),
+              ),
+            );
+          yield* fileSystem
+            .rename(tmp, file)
             .pipe(
               Effect.mapError((cause) =>
                 noteError("Could not write the memory note.", input.botId, cause),

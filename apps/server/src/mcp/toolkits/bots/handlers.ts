@@ -191,7 +191,7 @@ const handlers = {
       const store = yield* BotStore;
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const { scope, caller } = yield* readCaller();
-      const { bot, soul, memory, skills, skillsDir } = yield* store
+      const { bot, soul, memory, user, skills, skillsDir } = yield* store
         .get(input.botId)
         .pipe(Effect.mapError(() => invalidRequest("Bot not found.")));
       if (!bot.enabled) return yield* invalidRequest("Bot is disabled.");
@@ -208,6 +208,7 @@ const handlers = {
           bot,
           soul,
           memory,
+          user,
           skills,
           skillsDir,
           teams: yield* teamsLedBy(store, teamStore, input.botId),
