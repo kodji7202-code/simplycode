@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
+import * as Semaphore from "effect/Semaphore";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
@@ -142,7 +143,12 @@ export const layer = Layer.effect(
         .pipe(Effect.ignore);
     });
 
-    const reconcile = Effect.fn("DreamingService.reconcile")(function* () {
+    // Two triggers (bot-list and settings changes) can overlap; without
+    // serialization both reconciles would create a task before either
+    // records its mapping, and disabling later removes only one of them.
+    const reconcileLock = yield* Semaphore.make(1);
+
+    const reconcileInner = Effect.fn("DreamingService.reconcile")(function* () {
       const current = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => undefined));
       const enabled = current?.botMemoryDreamingEnabled === true;
       const bots = (yield* botStore.list()).bots;
@@ -158,6 +164,8 @@ export const layer = Layer.effect(
         yield* store.remove(mapping.id).pipe(Effect.ignore);
       }
     });
+
+    const reconcile = () => reconcileLock.withPermits(1)(reconcileInner());
 
     // Reconcile at startup and whenever the bot list changes, so newly created
     // or deleted bots gain or lose their nightly task without a restart.
