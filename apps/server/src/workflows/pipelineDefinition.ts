@@ -41,6 +41,7 @@ const StageBotSnapshot = Schema.Struct({
   bot: BotProfile,
   soul: Schema.String,
   memory: Schema.String,
+  user: Schema.optional(Schema.String),
   skills: Schema.Array(BotSkill),
   skillsDir: Schema.String,
 });
@@ -144,6 +145,7 @@ export const makePipelineDefinition = (deps: PipelineDefinitionDeps): WorkflowDe
                 bot: profile,
                 soul: entry.soul,
                 memory: entry.memory,
+                user: entry.user,
                 skills,
                 skillsDir: entry.skillsDir,
               };
@@ -176,6 +178,7 @@ export const makePipelineDefinition = (deps: PipelineDefinitionDeps): WorkflowDe
           return botInstructions({
             soul: snap.soul,
             memory: snap.memory,
+            ...(snap.user === undefined ? {} : { user: snap.user }),
             skills: snap.skills,
             skillsDir: snap.skillsDir,
             teams: teamsLed,
