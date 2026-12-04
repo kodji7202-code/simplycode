@@ -23,6 +23,7 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ServerConfig from "../config.ts";
@@ -42,6 +43,11 @@ import * as TeamStore from "./TeamStore.ts";
 const decodeTask = Schema.decodeUnknownSync(ScheduledTask);
 const decodeProfile = Schema.decodeUnknownSync(BotProfile);
 const decodePipeline = Schema.decodeUnknownSync(Pipeline);
+
+// The hook now requires ThreadManagementService in every graph. These tests
+// never advance time into a deadline, so a bare mock is enough: the forked
+// deadline handler sleeps past the end of each test and is interrupted.
+const threadManagementMock = Layer.mock(ThreadManagementService.ThreadManagementService)({});
 
 const profileFixture = (id: string, projectId = "project-1"): BotProfile =>
   decodeProfile({
@@ -197,6 +203,7 @@ const withService = <A, E>(
           threadLaunchMock,
           orchestratorMock,
           projectStoreMock,
+          threadManagementMock,
         ),
       ),
     );
@@ -483,6 +490,7 @@ const withServiceAndSettings = <A, E>(
           orchestratorMock,
           projectStoreMock,
           settingsMock(enabled),
+          threadManagementMock,
         ),
       ),
     );
@@ -569,6 +577,7 @@ it.effect("the hook confines unattended bots and blocks them when the budget is 
           orchestratorMock,
           budgetTestLayer,
           settingsMock(true),
+          threadManagementMock,
         ),
       ),
     );
@@ -624,7 +633,9 @@ it.effect("the hook leaves bots without the feature untouched", () =>
       dispatch: () => Effect.succeed(undefined as never),
     });
     const hookLayer = BotService.botHookLayer.pipe(
-      Layer.provide(Layer.mergeAll(botStoreLayer, teamStoreLayer, orchestratorMock)),
+      Layer.provide(
+        Layer.mergeAll(botStoreLayer, teamStoreLayer, orchestratorMock, threadManagementMock),
+      ),
     );
     yield* Effect.gen(function* () {
       const store = yield* BotStore.BotStore;
@@ -663,6 +674,7 @@ it.effect("admission reserves a slot that finishing the occurrence releases", ()
           orchestratorMock,
           budgetTestLayer,
           settingsMock(true),
+          threadManagementMock,
         ),
       ),
     );

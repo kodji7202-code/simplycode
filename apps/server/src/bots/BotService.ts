@@ -75,12 +75,9 @@ export const botHookLayer = Layer.unwrap(
     // unattended guardrails simply stay off where they cannot be evaluated.
     const settingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
     const budgetOption = yield* Effect.serviceOption(UnattendedBudgetService);
-    // Optional only so lean test graphs keep building; production always has it.
-    // Deadline enforcement is simply absent where this is missing, so enforcement
-    // tests must wire the real ThreadManagementService.
-    const threadManagementOption = yield* Effect.serviceOption(
-      ThreadManagementService.ThreadManagementService,
-    );
+    // Required, not optional: as an option it was silently absent in
+    // production while tests wired it manually, and no deadline ever armed.
+    const threadManagement = yield* ThreadManagementService.ThreadManagementService;
 
     const settingsRead = Effect.fnUntraced(function* () {
       if (Option.isNone(settingsOption)) return undefined;
@@ -192,7 +189,7 @@ export const botHookLayer = Layer.unwrap(
       const bot = yield* store.find(task.botId).pipe(Effect.orElseSucceed(() => undefined));
       if (bot === undefined) return;
       const unattended = yield* activeUnattendedProfile(bot);
-      if (unattended === undefined || Option.isNone(threadManagementOption)) return;
+      if (unattended === undefined) return;
       // The timer is self-correcting: at fire time it looks the run up by the
       // occurrence's message id and no-ops when that run already finished.
       yield* armUnattendedDeadline({
@@ -201,10 +198,7 @@ export const botHookLayer = Layer.unwrap(
         messageId: occurrence.messageId,
         durationMinutes: unattended.maxDurationMinutes,
       }).pipe(
-        Effect.provideService(
-          ThreadManagementService.ThreadManagementService,
-          threadManagementOption.value,
-        ),
+        Effect.provideService(ThreadManagementService.ThreadManagementService, threadManagement),
         Effect.forkIn(hookScope),
       );
     });
@@ -327,9 +321,9 @@ export const layer = Layer.effect(
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const serviceScope = yield* Effect.scope;
     const budgetOption = yield* Effect.serviceOption(UnattendedBudgetService);
-    const threadManagementOption = yield* Effect.serviceOption(
-      ThreadManagementService.ThreadManagementService,
-    );
+    // Required, same as in the hook: optional meant the slot was acquired but
+    // the deadline never armed and the slot never released in production.
+    const threadManagement = yield* ThreadManagementService.ThreadManagementService;
 
     const requireProject = Effect.fnUntraced(function* (
       projectId: Bot["projectId"],
@@ -567,8 +561,7 @@ export const layer = Layer.effect(
               botError("Could not tag the bot thread.", { botId: input.id, cause }),
             ),
           );
-        if (admitted && unattended !== undefined && Option.isSome(threadManagementOption)) {
-          const threadManagement = threadManagementOption.value;
+        if (admitted && unattended !== undefined) {
           // Same enforcement as a scheduled occurrence: the duration deadline…
           yield* armUnattendedDeadline({
             projectId: bot.projectId,
