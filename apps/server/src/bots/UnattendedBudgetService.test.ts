@@ -26,7 +26,10 @@ const profile = (over: Record<string, unknown> = {}) => ({
 });
 
 const withService = <A, E>(
-  body: (service: UnattendedBudgetServiceShape, baseDir: string) => Effect.Effect<A, E>,
+  body: (
+    service: UnattendedBudgetServiceShape,
+    baseDir: string,
+  ) => Effect.Effect<A, E, FileSystem.FileSystem>,
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -350,6 +353,36 @@ it.effect("admissions of different bots do not interfere", () =>
         botId: BotId.make("other-bot"),
       });
       expect(other.allowed).toBe(true);
+    }),
+  ),
+);
+
+it.effect("admission reads the authoritative ledger on disk, not a stale cache snapshot", () =>
+  withService((service, baseDir) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const tight = profile({ maxRunsPerDay: 10, maxConcurrentRuns: 1 });
+      const first = yield* acquire(service, { profile: tight, runKey: "run-1", nowMs: NOW });
+      expect(first.allowed).toBe(true);
+      yield* service.recordRunFinished({ botId: BOT, runKey: "run-1" });
+      // A ledger write the cache has not observed yet (another admission whose
+      // watcher publication is still inside the debounce window, or a stale
+      // watcher snapshot overwriting the fresh one): on disk the only
+      // concurrency slot is taken, in the cache it is free.
+      const ledger = {
+        id: BOT,
+        runTimestampsMs: [NOW, NOW],
+        activeRuns: [{ runKey: "run-external", startedAtMs: NOW }],
+      };
+      yield* fs.writeFileString(
+        `${baseDir}/unattended-budgets/${BOT}.json`,
+        JSON.stringify(ledger),
+      );
+      // The admission runs well inside the 100ms watcher debounce, so the
+      // cache guaranteed still shows the slot as free here.
+      const verdict = yield* acquire(service, { profile: tight, runKey: "run-3", nowMs: NOW + 1 });
+      expect(verdict.allowed).toBe(false);
+      expect(verdict.code).toBe("max_concurrency_reached");
     }),
   ),
 );
