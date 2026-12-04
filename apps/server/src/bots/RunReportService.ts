@@ -346,12 +346,26 @@ export const layer = Layer.effect(
           if (target?.kind !== "workflow_question") continue;
           if ((target.choices ?? []).length === 0) continue;
           if (openQuestionKeys.has(`${target.runId}:${target.questionName}`)) continue;
-          const retired = { ...report, resumeTarget: { ...target, choices: [] } };
-          yield* store.write(retired).pipe(Effect.ignore);
-          yield* Ref.update(observed, (seen) => {
-            if (!seen.has(report.dedupeKey)) return seen;
-            return new Map(seen).set(report.dedupeKey, retired);
-          });
+          // Mutate under the store lock rather than writing the snapshot back:
+          // a report evicted by retention since this sweep read the list must
+          // stay evicted, and one republished since merges against its current
+          // record instead of the stale copy.
+          const written = yield* store
+            .update(report.id, (current) => {
+              const currentTarget = current.resumeTarget;
+              if (currentTarget?.kind !== "workflow_question") return undefined;
+              return { ...current, resumeTarget: { ...currentTarget, choices: [] } };
+            })
+            .pipe(Effect.orElseSucceed(() => false));
+          if (written) {
+            yield* Ref.update(observed, (seen) => {
+              if (!seen.has(report.dedupeKey)) return seen;
+              return new Map(seen).set(report.dedupeKey, {
+                ...report,
+                resumeTarget: { ...target, choices: [] },
+              });
+            });
+          }
         }
       }),
     ).pipe(Effect.ignoreCause, Effect.forkIn(scope));
