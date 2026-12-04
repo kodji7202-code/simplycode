@@ -712,14 +712,24 @@ export const layer = Layer.effect(
 
     const allocateId: BotStore["Service"]["allocateId"] = Effect.fn("BotStore.allocateId")(
       function* (name) {
-        const base = slugifyBotName(name);
+        // Same shrink-to-fit as collectionStore: rejection is monotone in
+        // length, so suffixing an invalid base spun forever — here fully
+        // synchronously, pinning the event loop.
+        let base = slugifyBotName(name);
+        if (base.length === 0) base = "bot";
+        while (base.length > 1 && decodeBotId(`${base}-999`)._tag === "None") {
+          base = base.slice(0, -1);
+        }
         const current = yield* SubscriptionRef.get(state);
-        for (let suffix = 0; ; suffix++) {
+        for (let suffix = 0; suffix < 1_000; suffix++) {
           const candidate = suffix === 0 ? base : `${base}-${suffix + 1}`;
           const decoded = decodeBotId(candidate);
           if (decoded._tag === "None") continue;
           if (!current.bots.has(decoded.value)) return decoded.value;
         }
+        return yield* Effect.die(
+          new Error(`Exhausted 1000 slug suffixes for "${name}"; the store state is inconsistent.`),
+        );
       },
     );
 
