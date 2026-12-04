@@ -677,7 +677,8 @@ export const layer = Layer.effect(
                 .map((item) => ("text" in item ? (item.text ?? "") : ""))
                 .find((text) => text.trim() !== "") ?? "";
             outcome = classifyRunOutcomeFromOutput({ text: finalText });
-            if (finalText.trim().slice(0, 300) !== "") summary = finalText.trim().slice(0, 300);
+            summary =
+              finalText.trim().slice(0, 300) || `${bot.name} finished without a text response.`;
           }
           yield* reportOption.value
             .publish({

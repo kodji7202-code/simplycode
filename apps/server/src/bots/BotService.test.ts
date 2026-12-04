@@ -367,6 +367,53 @@ it.effect("publishes a report when a manual bot run finishes", () =>
   }),
 );
 
+it.effect("reports a silent completion with a completion summary, not a failure one", () =>
+  Effect.gen(function* () {
+    const seen = harness();
+    const published = yield* Deferred.make<Record<string, unknown>>();
+    const messageId = "bot-message:bot-run:night-watch:cmd-silent";
+    const terminalRun = {
+      id: "run-1",
+      threadId: "thread-1",
+      userMessageId: messageId,
+      status: "completed",
+    };
+    const threadManagementTerminal = Layer.mock(ThreadManagementService.ThreadManagementService)({
+      getProjectThreadRecords: (_thread, keys) =>
+        Effect.succeed(
+          keys.includes("turnItems" as never) ? ({ turnItems: [] } as never) : ({ runs: [terminalRun] } as never),
+        ),
+      waitForThread: () => Effect.succeed({ run: terminalRun } as never),
+    });
+    const reportsMock = Layer.mock(RunReportService.RunReportService)({
+      notifications: (yield* PubSub.unbounded<never>()) as never,
+      publish: (input) =>
+        Effect.as(Deferred.complete(published, Effect.succeed(input as Record<string, unknown>)), {
+          report: {},
+          deduped: false,
+        } as never),
+    });
+    yield* withService(
+      [],
+      seen,
+      Effect.gen(function* () {
+        const service = yield* BotService.BotService;
+        const store = yield* BotStore.BotStore;
+        yield* store.write(profileFixture("night-watch"));
+        yield* service.runNow({
+          id: "night-watch" as never,
+          prompt: "Check it.",
+          commandId: "cmd-silent" as never,
+        });
+        const input = yield* Deferred.await(published);
+        expect(input.outcome).not.toBe("failed");
+        expect(input.summary).toBe("Night Watch finished without a text response.");
+      }),
+      { threadManagement: threadManagementTerminal, reports: reportsMock },
+    );
+  }),
+);
+
 it.effect("replays a runNow commandId into the same thread", () => {
   const seen = harness();
   return withService(
