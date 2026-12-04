@@ -186,21 +186,25 @@ export const botHookLayer = Layer.unwrap(
       "ScheduledTaskBotHook.afterDispatch",
     )(function* (task, occurrence) {
       if (task.botId === undefined) return;
-      // Every bot occurrence thread is tagged, launch or bound, keyed per
-      // occurrence so repeats replay and nothing depends on thread identity.
-      yield* orchestrator
-        .dispatch({
-          type: "thread.tag.set",
-          commandId: CommandId.make(`bot-tag:${task.id}:${occurrence.messageId}`),
-          threadId: occurrence.threadId,
-          tag: botThreadTag(task.botId),
-          tagged: true,
-        })
-        .pipe(
-          Effect.catchCause(() =>
-            Effect.logWarning("Could not tag a bot thread", { taskId: task.id }),
-          ),
-        );
+      // Only a thread this occurrence launched earns the bot's identity: a
+      // bound thread pre-exists, and stamping it would hand every agent in
+      // it the bot's privileges. Continue-mode tasks tag their home thread
+      // at the first launch, so bound runs there lose nothing.
+      if (task.threadId === null) {
+        yield* orchestrator
+          .dispatch({
+            type: "thread.tag.set",
+            commandId: CommandId.make(`bot-tag:${task.id}:${occurrence.messageId}`),
+            threadId: occurrence.threadId,
+            tag: botThreadTag(task.botId),
+            tagged: true,
+          })
+          .pipe(
+            Effect.catchCause(() =>
+              Effect.logWarning("Could not tag a bot thread", { taskId: task.id }),
+            ),
+          );
+      }
       // Launches only tag here: the thread does not exist before the launch,
       // so there is nothing to taint earlier. The commandId dedupes the bound case.
       yield* taintUntrusted(task, occurrence);

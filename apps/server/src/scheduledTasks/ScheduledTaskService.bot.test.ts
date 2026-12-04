@@ -684,3 +684,35 @@ it.effect("taints a bound thread before the webhook content is sent to it", () =
     }),
   ),
 );
+
+it.effect("never stamps bot identity on a pre-existing bound thread", () =>
+  withBotServices(
+    Effect.gen(function* () {
+      const store = yield* BotStore.BotStore;
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      yield* store.write(botProfile("night-watch"), "Stand guard.");
+      const created = yield* service.upsert(
+        yield* decodeInput({
+          ...input,
+          schedule: { type: "interval", everyMs: 60_000 },
+          botId: "night-watch",
+          threadId: "thread-bound",
+          threadMode: "continue",
+        }),
+      );
+      yield* service.runNow({ id: created.task.id });
+      expect(sentMessages).toHaveLength(1);
+      // A bound thread pre-exists the schedule — often a user's own
+      // conversation. Stamping it would hand every agent running there the
+      // bot's memory and, for a manager bot, bot-management access. Only
+      // threads the bot launched itself may carry its identity.
+      const botTags = dispatches.filter(
+        (command) =>
+          command.type === "thread.tag.set" &&
+          typeof command.commandId === "string" &&
+          command.commandId.startsWith("bot-tag:"),
+      );
+      expect(botTags).toHaveLength(0);
+    }),
+  ),
+);
