@@ -346,6 +346,34 @@ describe("diffWorkflowRuns", () => {
     assert.lengthOf(repeat.messages, 0);
   });
 
+  it("alerts once when a run pauses for a manual resume, never at baseline", () => {
+    const base = diffWorkflowRuns({
+      previous: new Map(),
+      snapshot: snapshot([workflowRun({ status: "paused" })]),
+      baseline: true,
+    });
+    assert.lengthOf(base.messages, 0);
+
+    const running = diffWorkflowRuns({
+      previous: new Map(),
+      snapshot: snapshot([workflowRun({ status: "running" })]),
+      baseline: false,
+    });
+    const paused = diffWorkflowRuns({
+      previous: running.next,
+      snapshot: snapshot([workflowRun({ status: "paused" })]),
+      baseline: false,
+    });
+    assert.lengthOf(paused.messages, 1);
+    assert.include(paused.messages[0]!, 'Pipeline "Deploy": paused, needs a manual resume');
+    const repeat = diffWorkflowRuns({
+      previous: paused.next,
+      snapshot: snapshot([workflowRun({ status: "paused" })]),
+      baseline: false,
+    });
+    assert.lengthOf(repeat.messages, 0);
+  });
+
   it("reports a stopped run as failed and a cancelled run as cancelled", () => {
     const base = diffWorkflowRuns({
       previous: new Map(),
