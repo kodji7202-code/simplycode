@@ -271,7 +271,21 @@ export const layer = Layer.effect(
               } satisfies BotMemoryProposalAcceptResult;
             }
             let memoryBytes = Buffer.byteLength(memory, "utf8");
-            if (!alreadyApplied(memory, proposal)) {
+            // A replace accept overwrites the whole memory, so it must apply
+            // to the text the reviewer actually saw: anything newer — a note
+            // accepted after their preview rendered — would be deleted unseen.
+            const applied = alreadyApplied(memory, proposal);
+            if (
+              !applied &&
+              proposal.mode === "replace" &&
+              input.expectedMemory !== undefined &&
+              input.expectedMemory !== memory
+            ) {
+              return yield* error(
+                "The memory changed since this preview was rendered. Reload the proposals and review the replacement again.",
+              );
+            }
+            if (!applied) {
               // MEMORY.md only, never SOUL.md: a proposal can change what the
               // bot knows, not what it is.
               const next = mergeAcceptedMemory(memory, proposal);
