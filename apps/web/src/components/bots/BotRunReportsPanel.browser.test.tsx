@@ -5,7 +5,10 @@ import type { BotRunReport } from "@t3tools/contracts";
 import { render } from "../../../test/render";
 
 const harness = vi.hoisted(() => ({
-  resumeCalls: [] as Array<{ environmentId: string; input: { reportId: string } }>,
+  resumeCalls: [] as Array<{
+    environmentId: string;
+    input: { reportId: string; choice?: string };
+  }>,
   queryData: { reports: [] as Array<unknown> },
   canOperate: true,
 }));
@@ -120,6 +123,43 @@ describe("BotRunReportsPanel", () => {
       expect(harness.resumeCalls).toHaveLength(1);
     });
     expect(harness.resumeCalls[0]?.input.reportId).toBe("report-resume");
+  });
+
+  it("sends the picked choice for workflow question reports", async () => {
+    harness.resumeCalls.length = 0;
+    harness.queryData.reports = [
+      report({
+        id: "report-question",
+        outcome: "needs_you",
+        resumeTarget: {
+          kind: "workflow_question",
+          runId: "run-9",
+          questionName: "ship-it",
+          choices: ["ship", "hold"],
+        },
+      }),
+    ];
+    await using screen = await render(
+      <BotRunReportsPanel environmentId={"env-1" as never} canOperate={true} />,
+    );
+    await vi.waitFor(() => {
+      expect(screen.container.textContent).toContain("ship");
+    });
+    const button = [...screen.container.querySelectorAll("button")].find(
+      (candidate) => candidate.textContent === "ship",
+    );
+    expect(button).toBeDefined();
+    button!.click();
+    await vi.waitFor(() => {
+      expect(harness.resumeCalls).toHaveLength(1);
+    });
+    expect(harness.resumeCalls[0]?.input.reportId).toBe("report-question");
+    expect(harness.resumeCalls[0]?.input.choice).toBe("ship");
+    // The bare Resume run button never appears for a question: it cannot answer one.
+    const generic = [...screen.container.querySelectorAll("button")].find((candidate) =>
+      candidate.textContent?.includes("Resume run"),
+    );
+    expect(generic).toBeUndefined();
   });
 
   it("disables the resume action through the gate without the operate permission", async () => {

@@ -149,6 +149,22 @@ function ReportRow({
                 <T>Open thread</T>
               </Button>
             </Link>
+          ) : report.resumeTarget?.kind === "workflow_question" ? (
+            // ask() only accepts one of its declared choices, so each gets its
+            // own button; without them any answer is rejected by the workflow.
+            (report.resumeTarget.choices ?? []).map((choice) => (
+              <Button
+                key={choice}
+                size="sm"
+                variant="outline"
+                disabled={!canOperate}
+                onClick={() => {
+                  void resume({ environmentId, input: { reportId: report.id, choice } });
+                }}
+              >
+                {choice}
+              </Button>
+            ))
           ) : (
             <Button
               size="sm"

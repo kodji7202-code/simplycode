@@ -309,12 +309,12 @@ it.effect("a backfilled report pruned by retention is not resurrected by its sta
 
 it.effect("resumes the exact workflow run the report points at", () =>
   Effect.gen(function* () {
-    const answered: Array<{ runId: string; name: string }> = [];
+    const answered: Array<{ runId: string; name: string; value: unknown }> = [];
     const resumed: Array<string> = [];
     const workflowsSpy = Layer.succeed(Workflows, {
-      answer: (runId: string, name: string) =>
+      answer: (runId: string, name: string, value: unknown) =>
         Effect.sync(() => {
-          answered.push({ runId, name });
+          answered.push({ runId, name, value });
         }),
       resume: (runId: string) =>
         Effect.sync(() => {
@@ -357,9 +357,29 @@ it.effect("resumes the exact workflow run the report points at", () =>
       }),
       workflowsSpy,
     );
-    expect(answered).toEqual([{ runId: "run-1", name: "q1" }]);
+    expect(answered).toEqual([{ runId: "run-1", name: "q1", value: { choice: "yes" } }]);
     expect(resumed).toEqual(["run-2"]);
   }),
+);
+
+it.effect("refuses to answer a workflow question without a choice", () =>
+  withService(
+    true,
+    Effect.gen(function* () {
+      const service = yield* RunReportService.RunReportService;
+      const question = yield* service.publish({
+        ...publishInput,
+        dedupeKey: "key:choiceless",
+        outcome: "needs_you" as const,
+        resumeTarget: { kind: "workflow_question" as const, runId: "run-1", questionName: "q1" },
+      });
+      const exit = yield* Effect.exit(service.resume({ reportId: question.report.id }));
+      expect(Exit.isFailure(exit)).toBe(true);
+      if (Exit.isFailure(exit)) {
+        expect(exit.cause.toString()).toContain("needs a choice");
+      }
+    }),
+  ),
 );
 
 it.effect("publishes a needs_you question report for runs with open questions", () =>
@@ -390,7 +410,7 @@ it.effect("publishes a needs_you question report for runs with open questions", 
         {
           runId: "run-q1",
           name: "ship-it",
-          request: { title: "Ship the release?" },
+          request: { title: "Ship the release?", choices: ["ship", "hold"] },
           askedAt: "2026-01-01T00:00:00.000Z",
           thread: { threadId: "thread-q1", environmentId: null },
         },
@@ -425,6 +445,7 @@ it.effect("publishes a needs_you question report for runs with open questions", 
           kind: "workflow_question",
           runId: "run-q1",
           questionName: "ship-it",
+          choices: ["ship", "hold"],
         });
         expect(report?.evidence.some((entry) => entry.reference === "thread-q1")).toBe(true);
       }),

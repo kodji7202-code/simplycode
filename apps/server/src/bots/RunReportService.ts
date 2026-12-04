@@ -175,10 +175,14 @@ export const layer = Layer.effect(
       }
       switch (target.kind) {
         case "workflow_question": {
-          const answerValue =
-            input.reason !== undefined
-              ? { choice: input.choice ?? "", reason: input.reason }
-              : (input.choice ?? "");
+          if (input.choice === undefined || input.choice === "") {
+            return yield* reportError("Answering a workflow question needs a choice.");
+          }
+          // ask() validates a { choice, reason? } object; a bare string is always rejected.
+          const answerValue = {
+            choice: input.choice,
+            ...(input.reason !== undefined ? { reason: input.reason } : {}),
+          };
           yield* workflows
             .answer(target.runId, target.questionName, answerValue)
             .pipe(
@@ -221,6 +225,15 @@ export const layer = Layer.effect(
               typeof (question.request as { readonly title?: unknown }).title === "string"
                 ? ((question.request as { readonly title: string }).title as string)
                 : question.name;
+            const questionChoices =
+              typeof question.request === "object" &&
+              question.request !== null &&
+              "choices" in question.request &&
+              Array.isArray((question.request as { readonly choices?: unknown }).choices)
+                ? (question.request as { readonly choices: ReadonlyArray<unknown> }).choices.filter(
+                    (choice): choice is string => typeof choice === "string",
+                  )
+                : [];
             yield* publish({
               dedupeKey: `workflow:${run.runId}:question:${question.name}`,
               sourceKind: "workflow",
@@ -234,6 +247,7 @@ export const layer = Layer.effect(
                 kind: "workflow_question" as const,
                 runId: run.runId,
                 questionName: question.name,
+                choices: questionChoices,
               },
               evidence: [
                 {
