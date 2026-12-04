@@ -36,6 +36,7 @@ import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
 import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
@@ -183,6 +184,10 @@ const layerToolkit = (input: {
   readonly providers?: ReadonlyArray<ServerProvider>;
   readonly teams?: ReadonlyArray<Team>;
   readonly pipelines?: ReadonlyArray<Pipeline>;
+  /** Runs the caller thread reports, for run-scoped bot identity resolution. */
+  readonly callerRuns?: ReadonlyArray<Record<string, unknown>>;
+  readonly callerMessages?: ReadonlyArray<Record<string, unknown>>;
+  readonly scheduledTasks?: ReadonlyArray<Record<string, unknown>>;
 }) => {
   const calls: Array<unknown> = [];
   const storedMemories = new Map(input.memories ?? []);
@@ -355,6 +360,16 @@ const layerToolkit = (input: {
           ? {}
           : { worktreePath: input.callerWorktreePath }),
       }),
+    getThreadRecords: ((_id: unknown, fields: ReadonlyArray<string>) =>
+      Effect.succeed(
+        Object.fromEntries([
+          ...(fields.includes("runs") ? [["runs", [...(input.callerRuns ?? [])]]] : []),
+          ...(fields.includes("messages") ? [["messages", [...(input.callerMessages ?? [])]]] : []),
+        ]),
+      )) as never,
+  });
+  const layerScheduledTasks = Layer.mock(ScheduledTaskService.ScheduledTaskService)({
+    list: () => Effect.succeed({ tasks: [...(input.scheduledTasks ?? [])] } as never),
   });
   return {
     calls,
@@ -375,6 +390,7 @@ const layerToolkit = (input: {
       Layer.provide(layerService),
       Layer.provide(layerOrchestrator),
       Layer.provide(layerThreads),
+      Layer.provide(layerScheduledTasks),
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provide(NodeCrypto.layer),
     ),
@@ -1472,5 +1488,41 @@ it.effect("remember and read_memory_notes refuse non-bot threads", () => {
     expect(saved.isError).toBe(true);
     const read = yield* callTool("read_memory_notes", {});
     expect(read.isError).toBe(true);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("remember keys the note by the running occurrence's bot, not the thread tag", () => {
+  // The thread belongs to planner (its tag says so), but the run being served
+  // came from dev's scheduled task: reusing a thread must not mix dev's notes
+  // into planner's log.
+  const { layer, noteCalls } = layerToolkit({
+    bots: [plannerBot(), plannerBot({ id: "dev", name: "Dev" })],
+    callerTags: [botThreadTag(BotId.make("planner"))],
+    callerRuns: [{ userMessageId: "msg-1", status: "running", ordinal: 3 }],
+    callerMessages: [{ id: "msg-1", scheduledTaskId: "task-1" }],
+    scheduledTasks: [{ id: "task-1", botId: "dev" }],
+  });
+  return Effect.gen(function* () {
+    const saved = yield* callTool("remember", { text: "ran the migration" });
+    expect(saved.isError).not.toBe(true);
+    expect(saved.structuredContent).toMatchObject({ botId: "dev" });
+    expect(noteCalls).toEqual([{ botId: "dev", untrusted: false }]);
+    const read = yield* callTool("read_memory_notes", {});
+    expect(read.structuredContent).toMatchObject({ botId: "dev" });
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("interactive turns in a bot's own thread keep resolving by the tag", () => {
+  // No active scheduled run: the home-thread tag is the identity, as before.
+  const { layer, noteCalls } = layerToolkit({
+    bots: [plannerBot()],
+    callerTags: [botThreadTag(BotId.make("planner"))],
+    callerRuns: [{ userMessageId: "msg-1", status: "running", ordinal: 3 }],
+    callerMessages: [{ id: "msg-1" }],
+    scheduledTasks: [],
+  });
+  return Effect.gen(function* () {
+    yield* callTool("remember", { text: "user preference" });
+    expect(noteCalls).toEqual([{ botId: "planner", untrusted: false }]);
   }).pipe(Effect.provide(layer));
 });
