@@ -237,7 +237,9 @@ export interface TelegramDeliverContext {
  * user's own preferences, and reporting here would duplicate the message.
  */
 export const telegramNotificationForRunReport = (report: BotRunReport): string | null =>
-  report.sourceKind !== "workflow" && report.sourceKind !== "bot" && shouldNotifyForRunReport(report)
+  report.sourceKind !== "workflow" &&
+  report.sourceKind !== "bot" &&
+  shouldNotifyForRunReport(report)
     ? formatRunReportNotification(report)
     : null;
 

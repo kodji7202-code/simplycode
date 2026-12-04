@@ -381,7 +381,9 @@ it.effect("reports a silent completion with a completion summary, not a failure 
     const threadManagementTerminal = Layer.mock(ThreadManagementService.ThreadManagementService)({
       getProjectThreadRecords: (_thread, keys) =>
         Effect.succeed(
-          keys.includes("turnItems" as never) ? ({ turnItems: [] } as never) : ({ runs: [terminalRun] } as never),
+          keys.includes("turnItems" as never)
+            ? ({ turnItems: [] } as never)
+            : ({ runs: [terminalRun] } as never),
         ),
       waitForThread: () => Effect.succeed({ run: terminalRun } as never),
     });
