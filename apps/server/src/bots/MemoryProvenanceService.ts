@@ -99,7 +99,22 @@ const visible = (items: ReadonlyArray<BotMemoryProposal>, input: BotMemoryPropos
  */
 const alreadyApplied = (memory: string, proposal: BotMemoryProposal): boolean => {
   const citation = formatMemoryProposalCitation(proposal);
-  return proposal.mode === "replace" ? memory.trim() === citation : memory.includes(citation);
+  if (proposal.mode === "replace") return memory.trim() === citation;
+  // Appends land as blank-line-separated blocks, so containment must match a
+  // whole block: a plain substring test also hits the tail of a longer note
+  // sharing the source suffix and would drop a note that was never written.
+  let index = memory.indexOf(citation);
+  while (index !== -1) {
+    const end = index + citation.length;
+    const blockStart = index === 0 || memory.slice(index - 2, index) === "\n\n";
+    const blockEnd =
+      end === memory.length ||
+      memory.slice(end).trim().length === 0 ||
+      memory.slice(end, end + 2) === "\n\n";
+    if (blockStart && blockEnd) return true;
+    index = memory.indexOf(citation, index + 1);
+  }
+  return false;
 };
 
 export const layer = Layer.effect(
@@ -256,7 +271,21 @@ export const layer = Layer.effect(
               } satisfies BotMemoryProposalAcceptResult;
             }
             let memoryBytes = Buffer.byteLength(memory, "utf8");
-            if (!alreadyApplied(memory, proposal)) {
+            // A replace accept overwrites the whole memory, so it must apply
+            // to the text the reviewer actually saw: anything newer — a note
+            // accepted after their preview rendered — would be deleted unseen.
+            const applied = alreadyApplied(memory, proposal);
+            if (
+              !applied &&
+              proposal.mode === "replace" &&
+              input.expectedMemory !== undefined &&
+              input.expectedMemory !== memory
+            ) {
+              return yield* error(
+                "The memory changed since this preview was rendered. Reload the proposals and review the replacement again.",
+              );
+            }
+            if (!applied) {
               // MEMORY.md only, never SOUL.md: a proposal can change what the
               // bot knows, not what it is.
               const next = mergeAcceptedMemory(memory, proposal);

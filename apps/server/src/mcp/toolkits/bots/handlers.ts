@@ -34,13 +34,50 @@ import { TeamStore } from "../../../bots/TeamStore.ts";
 import * as ProjectStore from "../../../orchestration-v2/ProjectStore.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as Orchestrator from "../../../orchestration-v2/Orchestrator.ts";
-import { loadCaller, newCommandId, readCaller, resolveProjectId } from "../../threadAccess.ts";
+import * as ScheduledTaskService from "../../../scheduledTasks/ScheduledTaskService.ts";
+import {
+  type Caller,
+  loadCaller,
+  newCommandId,
+  readCaller,
+  resolveProjectId,
+} from "../../threadAccess.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as OrchestratorMcpService from "../../OrchestratorMcpService.ts";
 import { BotsToolkit } from "./tools.ts";
 
 const botIdFromTags = (tags: ReadonlyArray<string> | undefined): string | null =>
   tags?.find((tag) => tag.startsWith("bot:"))?.slice("bot:".length) ?? null;
+
+// Tags say whose home a thread is, not who is running in it. The scheduler
+// freezes each occurrence's bot at dispatch time — editing the task mid-run
+// cannot move a live run's identity — and the tag is the interactive
+// fallback. Lookup failures degrade to the tag, never to a refusal.
+const resolveCallerBotId = Effect.fn("bots.resolveCallerBotId")(function* (
+  caller: OrchestrationV2ThreadShell,
+  threads: Caller["threads"],
+) {
+  const running = yield* Effect.gen(function* () {
+    const { runs } = yield* threads.getThreadRecords(caller.id, ["runs"]);
+    const active = runs
+      .filter(
+        (run) =>
+          run.status === "preparing" ||
+          run.status === "starting" ||
+          run.status === "running" ||
+          run.status === "waiting",
+      )
+      .sort((a, b) => b.ordinal - a.ordinal)[0];
+    if (active === undefined) return null;
+    // Optional like the peer-forwarding lookup in McpToolAccess: the merged
+    // server graph carries the singleton, and absence degrades to the tag.
+    const scheduledTasks = yield* Effect.serviceOption(ScheduledTaskService.ScheduledTaskService);
+    if (Option.isNone(scheduledTasks)) return null;
+    const frozen = yield* scheduledTasks.value.botIdForMessage(active.userMessageId);
+    return frozen === undefined ? null : frozen;
+  }).pipe(Effect.catchCause(() => Effect.succeed(null)));
+  return running ?? botIdFromTags(caller.tags);
+});
 
 const invalidRequest = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
@@ -49,8 +86,8 @@ const invalidRequest = (message: string) =>
 // thread running as an enabled bot that opted into managing bots.
 const loadCallerBot = Effect.gen(function* () {
   const store = yield* BotStore;
-  const { caller } = yield* loadCaller();
-  const selfBotId = caller === undefined ? null : botIdFromTags(caller.tags);
+  const { caller, threads } = yield* loadCaller();
+  const selfBotId = caller === undefined ? null : yield* resolveCallerBotId(caller, threads);
   if (selfBotId === null) {
     return yield* invalidRequest(BotManagerPolicy.NOT_A_MANAGER_MESSAGE);
   }
@@ -167,8 +204,8 @@ const handlers = {
     Effect.gen(function* () {
       const store = yield* BotStore;
       const { bots } = yield* store.list();
-      const { caller } = yield* loadCaller();
-      const selfBotId = botIdFromTags(caller?.tags);
+      const { caller, threads } = yield* loadCaller();
+      const selfBotId = caller === undefined ? null : yield* resolveCallerBotId(caller, threads);
       return {
         selfBotId: selfBotId === null ? null : BotId.make(selfBotId),
         bots: bots
@@ -190,7 +227,7 @@ const handlers = {
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
       const store = yield* BotStore;
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const { scope, caller } = yield* readCaller();
+      const { scope, caller, threads } = yield* readCaller();
       const { bot, soul, memory, user, skills, skillsDir } = yield* store
         .get(input.botId)
         .pipe(Effect.mapError(() => invalidRequest("Bot not found.")));
@@ -198,7 +235,10 @@ const handlers = {
       if (caller === undefined) {
         return yield* invalidRequest("delegate_to_bot runs inside a T3 thread.");
       }
-      if (caller.tags?.includes(botThreadTag(input.botId)) === true) {
+      // The tag alone misses a bot running in an untagged bound thread, where
+      // delegating to itself would launch a duplicate of the very run calling.
+      const callerBotId = yield* resolveCallerBotId(caller, threads);
+      if (callerBotId === input.botId) {
         return yield* invalidRequest("A bot cannot delegate to itself.");
       }
       const teamStore = yield* TeamStore;
@@ -240,8 +280,8 @@ const handlers = {
   update_bot_memory: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const store = yield* BotStore;
-      const { caller } = yield* loadCaller();
-      const selfBotId = caller === undefined ? null : botIdFromTags(caller.tags);
+      const { caller, threads } = yield* loadCaller();
+      const selfBotId = caller === undefined ? null : yield* resolveCallerBotId(caller, threads);
       if (caller === undefined || selfBotId === null) {
         return yield* invalidRequest("update_bot_memory only works in a bot's own thread.");
       }
@@ -314,8 +354,8 @@ const handlers = {
   remember: McpToolAccess.actsAsCaller((input) =>
     Effect.gen(function* () {
       const notes = yield* MemoryNotesService;
-      const { caller } = yield* loadCaller();
-      const selfBotId = caller === undefined ? null : botIdFromTags(caller.tags);
+      const { caller, threads } = yield* loadCaller();
+      const selfBotId = caller === undefined ? null : yield* resolveCallerBotId(caller, threads);
       if (caller === undefined || selfBotId === null) {
         return yield* invalidRequest("remember only works in a bot's own thread.");
       }
@@ -336,8 +376,8 @@ const handlers = {
   read_memory_notes: McpToolAccess.readsAsCaller((input) =>
     Effect.gen(function* () {
       const notes = yield* MemoryNotesService;
-      const { caller } = yield* loadCaller();
-      const selfBotId = caller === undefined ? null : botIdFromTags(caller.tags);
+      const { caller, threads } = yield* loadCaller();
+      const selfBotId = caller === undefined ? null : yield* resolveCallerBotId(caller, threads);
       if (caller === undefined || selfBotId === null) {
         return yield* invalidRequest("read_memory_notes only works in a bot's own thread.");
       }

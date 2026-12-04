@@ -675,7 +675,9 @@ const make = Effect.gen(function* () {
       .makeDirectory(path.dirname(base), { recursive: true })
       .pipe(Effect.mapError(allocateFailed));
     // Made here, not just found free: two creations on one branch must not share a folder.
-    for (let suffix = 1; ; suffix++) {
+    // Bounded like the branch-name allocator: a filesystem that keeps claiming
+    // AlreadyExists forever must surface as an error, not spin.
+    for (let suffix = 1; suffix <= 100; suffix++) {
       const root = suffix === 1 ? base : `${base}-${suffix}`;
       const claimed = yield* fileSystem.makeDirectory(root).pipe(
         Effect.as(true),
@@ -687,6 +689,10 @@ const make = Effect.gen(function* () {
       );
       if (claimed) return root;
     }
+    return yield* new TaskFolderError({
+      operation: "create",
+      detail: "Could not create the worktree folder: every suffixed candidate already exists",
+    });
   });
 
   const removeCheckout = Effect.fnUntraced(function* (

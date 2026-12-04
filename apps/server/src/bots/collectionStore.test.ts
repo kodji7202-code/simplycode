@@ -215,3 +215,29 @@ it.effect("a remove racing an update never leaves the record behind", () =>
     }),
   ),
 );
+
+it.effect("allocateId fails fast instead of spinning when every candidate is invalid", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "simplycode-collection-" });
+    // Real id schemas cap the length (BotId does); a name that slugs past the
+    // cap makes every suffixed candidate even longer, so decodeId can never
+    // accept one. Before the bound, this allocation spun under the mutation
+    // lock and deadlocked the store.
+    const store = yield* makeCollectionStore<string, Entry>({
+      directory: path.join(baseDir, "entries"),
+      kind: "entry",
+      decode: decodeEntry,
+      decodeId: (value) => (value.length > 0 && value.length <= 10 ? value : undefined),
+    });
+    const allocated = yield* store.allocateId("this-name-is-far-too-long");
+    // Truncated to fit the cap, still derived from the name, still decodable.
+    expect(allocated.length).toBeLessThanOrEqual(10);
+    expect(allocated.startsWith("this")).toBe(true);
+    yield* store.write(entry(allocated));
+    const second = yield* store.allocateId("this-name-is-far-too-long");
+    expect(second).not.toBe(allocated);
+    expect(second.length).toBeLessThanOrEqual(10);
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);

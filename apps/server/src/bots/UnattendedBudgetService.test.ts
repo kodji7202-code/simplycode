@@ -26,7 +26,10 @@ const profile = (over: Record<string, unknown> = {}) => ({
 });
 
 const withService = <A, E>(
-  body: (service: UnattendedBudgetServiceShape, baseDir: string) => Effect.Effect<A, E>,
+  body: (
+    service: UnattendedBudgetServiceShape,
+    baseDir: string,
+  ) => Effect.Effect<A, E, FileSystem.FileSystem>,
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -350,6 +353,61 @@ it.effect("admissions of different bots do not interfere", () =>
         botId: BotId.make("other-bot"),
       });
       expect(other.allowed).toBe(true);
+    }),
+  ),
+);
+
+it.effect("admission reads the authoritative ledger on disk, not a stale cache snapshot", () =>
+  withService((service, baseDir) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const tight = profile({ maxRunsPerDay: 10, maxConcurrentRuns: 1 });
+      const first = yield* acquire(service, { profile: tight, runKey: "run-1", nowMs: NOW });
+      expect(first.allowed).toBe(true);
+      yield* service.recordRunFinished({ botId: BOT, runKey: "run-1" });
+      // A ledger write the cache has not observed yet (another admission whose
+      // watcher publication is still inside the debounce window, or a stale
+      // watcher snapshot overwriting the fresh one): on disk the only
+      // concurrency slot is taken, in the cache it is free.
+      const ledger = {
+        id: BOT,
+        runTimestampsMs: [NOW, NOW],
+        activeRuns: [{ runKey: "run-external", startedAtMs: NOW }],
+      };
+      yield* fs.writeFileString(
+        `${baseDir}/unattended-budgets/${BOT}.json`,
+        JSON.stringify(ledger),
+      );
+      // The admission runs well inside the 100ms watcher debounce, so the
+      // cache guaranteed still shows the slot as free here.
+      const verdict = yield* acquire(service, { profile: tight, runKey: "run-3", nowMs: NOW + 1 });
+      expect(verdict.allowed).toBe(false);
+      expect(verdict.code).toBe("max_concurrency_reached");
+    }),
+  ),
+);
+
+it.effect("a ledger carrying another bot's id is refused, not absorbed", () =>
+  withService((service, baseDir) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      // A mismatched ledger: the file name says night-watch, the content
+      // another bot. Absorbing it would write the next accounting under the
+      // foreign id, overwriting that bot's ledger and leaving this run uncounted.
+      yield* fs.makeDirectory(`${baseDir}/unattended-budgets`, { recursive: true });
+      yield* fs.writeFileString(
+        `${baseDir}/unattended-budgets/night-watch.json`,
+        JSON.stringify({ id: "other-bot", runTimestampsMs: [], activeRuns: [] }),
+      );
+      const result = yield* service
+        .checkBudget({
+          botId: BOT,
+          profile: profile(),
+          nowMs: NOW,
+          providerReportsCost: false,
+        })
+        .pipe(Effect.result);
+      expect(result._tag).toBe("Failure");
     }),
   ),
 );

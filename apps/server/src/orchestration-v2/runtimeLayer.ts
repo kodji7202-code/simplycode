@@ -371,6 +371,8 @@ const layerBotHookProvided = BotService.botHookLayer.pipe(
       layerTeamStoreProvided,
       layerOrchestratorProvided,
       layerUnattendedBudgetProvided,
+      // Deadline enforcement is mandatory in the hook; without this it never arms.
+      layerThreadManagementProvided,
     ),
   ),
 );
@@ -444,6 +446,8 @@ const layerBotServiceProvided = BotService.layer.pipe(
       layerScheduledTaskProvided,
       layerThreadLaunchProvided,
       layerOrchestratorProvided,
+      // runNow arms deadlines and releases budget slots through this service.
+      layerThreadManagementProvided,
       ProjectStore.layer,
     ),
   ),

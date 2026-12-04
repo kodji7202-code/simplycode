@@ -151,13 +151,17 @@ function BotMemoryProposalsLoader(props: {
   const run = async (
     command: (args: {
       environmentId: EnvironmentId;
-      input: { proposalId: BotMemoryProposal["id"] };
+      input: { proposalId: BotMemoryProposal["id"]; expectedMemory?: string };
     }) => Promise<unknown>,
     proposalId: BotMemoryProposal["id"],
+    expectedMemory?: string,
   ) => {
     if (busyProposalId !== null) return;
     setBusyProposalId(proposalId);
-    await command({ environmentId, input: { proposalId } });
+    await command({
+      environmentId,
+      input: { proposalId, ...(expectedMemory === undefined ? {} : { expectedMemory }) },
+    });
     setBusyProposalId(null);
   };
 
@@ -168,7 +172,15 @@ function BotMemoryProposalsLoader(props: {
       memoryByBotId={proposalsQuery.data?.memoryByBotId}
       canOperate={canOperate}
       busyProposalId={busyProposalId}
-      onAccept={(proposalId) => void run(acceptProposal, proposalId)}
+      onAccept={(proposalId) => {
+        // Send the memory text this panel rendered: the server refuses a
+        // replace accept when the memory has moved since, instead of deleting
+        // a newer note the reviewer never saw.
+        const proposal = proposals.find((entry) => entry.id === proposalId);
+        const expectedMemory =
+          proposal === undefined ? undefined : proposalsQuery.data?.memoryByBotId?.[proposal.botId];
+        void run(acceptProposal, proposalId, expectedMemory);
+      }}
       onDelete={(proposalId) => void run(deleteProposal, proposalId)}
     />
   );

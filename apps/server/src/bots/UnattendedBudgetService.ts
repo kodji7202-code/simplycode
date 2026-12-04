@@ -12,8 +12,10 @@ import {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
@@ -36,6 +38,7 @@ const BudgetLedgerEntry = Schema.Struct({
 type BudgetLedgerEntry = typeof BudgetLedgerEntry.Type;
 
 const decodeEntry = Schema.decodeUnknownEffect(BudgetLedgerEntry);
+const decodeEntryJson = Schema.decodeUnknownEffect(Schema.fromJsonString(BudgetLedgerEntry));
 const decodeBotId = Schema.decodeUnknownOption(BotId);
 
 export interface UnattendedBudgetServiceShape {
@@ -114,22 +117,44 @@ export const layer = Layer.effect(
     // nil (budget operations are microseconds of file IO), and the critical
     // sections are already keyed per bot, so per-bot mutexes would buy nothing.
     const mutex = yield* Semaphore.make(1);
+    const fs = yield* FileSystem.FileSystem;
 
-    /**
-     * Fail closed: a ledger file that cannot be decoded means the bot's real
-     * budget state is unknown, and treating it as empty would silently reset
-     * every limit. Surface the corruption instead of granting a fresh budget.
-     */
-    const load = Effect.fnUntraced(function* (botId: BotId) {
-      const errors = yield* store.loadErrors();
-      const corrupt = errors.find((error) => error.folder === `${botId}.json`);
-      if (corrupt !== undefined) {
-        return yield* new BotError({
-          message: `The unattended budget ledger for this bot could not be read (${corrupt.message}) Fix or remove unattended-budgets/${botId}.json in the server data directory before this bot runs again.`,
-        });
+    const ledgerFilePath = (botId: BotId) =>
+      path.join(config.baseDir, "unattended-budgets", `${botId}.json`);
+
+    const corruptLedgerError = (botId: BotId, detail: string, cause?: unknown) =>
+      new BotError({
+        message: `The unattended budget ledger for this bot could not be read (${detail}) Fix or remove unattended-budgets/${botId}.json in the server data directory before this bot runs again.`,
+        ...(cause === undefined ? {} : { cause }),
+      });
+
+    // The authoritative read: straight from disk, inside the service mutex.
+    // The store's in-memory snapshot is watcher-fed and can publish a view
+    // older than a completed admission; writes are atomic renames, so a
+    // direct read always sees a complete ledger.
+    const loadFresh = Effect.fnUntraced(function* (botId: BotId) {
+      const raw = yield* fs.readFileString(ledgerFilePath(botId)).pipe(Effect.result);
+      if (Result.isFailure(raw)) {
+        if (raw.failure.reason._tag === "NotFound") {
+          return EMPTY(botId);
+        }
+        return yield* corruptLedgerError(botId, String(raw.failure.reason), raw.failure);
       }
-      const found = yield* store.find(botId);
-      return found ?? EMPTY(botId);
+      const decoded = yield* decodeEntryJson(raw.success).pipe(
+        Effect.mapError((error) =>
+          corruptLedgerError(botId, `${botId}.json is not a valid budget ledger: ${String(error)}`),
+        ),
+      );
+      // The writer names the file after the record's embedded id, so a ledger
+      // naming another bot would overwrite that bot's accounting on write and
+      // leave this run uncounted — the same mismatch the collection reader rejects.
+      if (decoded.id !== botId) {
+        return yield* corruptLedgerError(
+          botId,
+          `${botId}.json carries the id of another bot (${decoded.id}).`,
+        );
+      }
+      return decoded;
     });
 
     /** Slots whose age passed the run's own duration budget are crash leftovers. */
@@ -144,7 +169,7 @@ export const layer = Layer.effect(
 
     return UnattendedBudgetService.of({
       checkBudget: Effect.fn("UnattendedBudgetService.checkBudget")(function* (input) {
-        const entry = yield* load(input.botId);
+        const entry = yield* loadFresh(input.botId);
         return evaluateUnattendedBudget({
           profile: input.profile,
           recentRunTimestampsMs: entry.runTimestampsMs,
@@ -158,7 +183,7 @@ export const layer = Layer.effect(
         (input: AcquireInput) =>
           mutex.withPermits(1)(
             Effect.gen(function* () {
-              const entry = yield* load(input.botId);
+              const entry = yield* loadFresh(input.botId);
               const live = liveRuns(entry, input.profile.maxDurationMinutes, input.nowMs);
               const verdict = evaluateUnattendedBudget({
                 profile: input.profile,
@@ -197,7 +222,7 @@ export const layer = Layer.effect(
         (input: RunKeyInput) =>
           mutex.withPermits(1)(
             Effect.gen(function* () {
-              const entry = yield* load(input.botId);
+              const entry = yield* loadFresh(input.botId);
               const current = activeRunsOf(entry);
               if (!current.some((run) => run.runKey === input.runKey)) return;
               const { activeRunKeys: _legacy, ...rest } = entry;
@@ -213,7 +238,7 @@ export const layer = Layer.effect(
         (input: RunKeyInput) =>
           mutex.withPermits(1)(
             Effect.gen(function* () {
-              const entry = yield* load(input.botId);
+              const entry = yield* loadFresh(input.botId);
               const current = activeRunsOf(entry);
               const slot = current.find((run) => run.runKey === input.runKey);
               if (slot === undefined) return;

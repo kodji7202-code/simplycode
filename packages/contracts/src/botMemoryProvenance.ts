@@ -1,4 +1,4 @@
-import * as Schema from "effect/Schema";
+﻿import * as Schema from "effect/Schema";
 
 import { IsoDateTime, ProjectId, ThreadId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { BotId } from "./bot.ts";
@@ -50,6 +50,8 @@ export type BotMemoryProposalListResult = typeof BotMemoryProposalListResult.Typ
 
 export const BotMemoryProposalAcceptInput = Schema.Struct({
   proposalId: TrimmedNonEmptyString,
+  /** The memory text the reviewer saw; a replace accept is refused when it moved. */
+  expectedMemory: Schema.optionalKey(Schema.String),
 });
 export type BotMemoryProposalAcceptInput = typeof BotMemoryProposalAcceptInput.Type;
 

@@ -73,6 +73,10 @@ const launchedMessages: Array<{
 }> = [];
 const sentMessages: Array<{ text: string; freshContext: boolean | undefined }> = [];
 const dispatches: Array<Record<string, unknown>> = [];
+// Cross-mock ordering: sends and untrusted-taint dispatches land here in call
+// order, so a test can prove which one happened first.
+const hookEvents: Array<string> = [];
+let sendOccurred: Deferred.Deferred<void> | null = null;
 const interrupts: Array<{
   threadId: string;
   runId?: string | undefined;
@@ -108,6 +112,8 @@ const botLayer = (baseDir: string) => {
     sendToThread: (input) =>
       Effect.sync(() => {
         lastSentMessageId = input.messageId as string;
+        hookEvents.push(`send:${input.messageId as string}`);
+        if (sendOccurred !== null) Deferred.doneUnsafe(sendOccurred, Exit.void);
         sentMessages.push({
           text: input.text,
           freshContext: input.freshContext,
@@ -173,7 +179,18 @@ const botLayer = (baseDir: string) => {
         threadManagementMock,
         Layer.mock(Orchestrator.OrchestratorV2)({
           dispatch: (command) =>
-            Effect.sync(() => void dispatches.push(command as Record<string, unknown>) as never),
+            Effect.sync(() => {
+              const record = command as Record<string, unknown>;
+              dispatches.push(record);
+              if (
+                record.type === "thread.tag.set" &&
+                typeof record.commandId === "string" &&
+                record.commandId.startsWith("untrusted-taint:")
+              ) {
+                hookEvents.push(record.commandId);
+              }
+              return undefined as never;
+            }),
         }),
       ),
     ),
@@ -253,6 +270,8 @@ const withBotServices = <A, E>(
     launchedMessages.length = 0;
     sentMessages.length = 0;
     dispatches.length = 0;
+    hookEvents.length = 0;
+    sendOccurred = null;
     interrupts.length = 0;
     reportFires.length = 0;
     reportFired = yield* Deferred.make<void>();
@@ -623,6 +642,109 @@ it.effect("the deadline timer no-ops when the run already finished", () =>
         yield* Effect.yieldNow;
       }
       expect(interrupts).toHaveLength(0);
+    }),
+  ),
+);
+
+it.effect("taints a bound thread before the webhook content is sent to it", () =>
+  withBotServices(
+    Effect.gen(function* () {
+      const store = yield* BotStore.BotStore;
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      yield* store.write(botProfile("night-watch"), "Stand guard.");
+      const created = yield* service.upsert(
+        yield* decodeInput({
+          ...input,
+          schedule: { type: "webhook" },
+          botId: "night-watch",
+          threadId: "thread-bound",
+          threadMode: "continue",
+        }),
+      );
+      sendOccurred = yield* Deferred.make<void>();
+      yield* service.triggerWebhook({
+        hookId: created.task.id,
+        token: created.task.webhook?.path.split("/").at(-1) ?? "",
+        method: "POST",
+        path: `/api/hooks/${created.task.id}`,
+        query: "",
+        headers: { "content-type": "application/json" },
+        body: new TextEncoder().encode("{}"),
+        bodyText: "{}",
+      });
+      yield* Deferred.await(sendOccurred);
+      const send = hookEvents.find((event) => event.startsWith("send:"));
+      expect(send).toBeDefined();
+      const messageId = send!.slice("send:".length);
+      // The same occurrence's taint must already have landed when its content
+      // enters the thread; tagging only after dispatch loses this race.
+      const taint = hookEvents.find((event) => event === `untrusted-taint:${messageId}`);
+      expect(taint).toBeDefined();
+      expect(hookEvents.indexOf(taint!)).toBeLessThan(hookEvents.indexOf(send!));
+    }),
+  ),
+);
+
+it.effect("never stamps bot identity on a pre-existing bound thread", () =>
+  withBotServices(
+    Effect.gen(function* () {
+      const store = yield* BotStore.BotStore;
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      yield* store.write(botProfile("night-watch"), "Stand guard.");
+      const created = yield* service.upsert(
+        yield* decodeInput({
+          ...input,
+          schedule: { type: "interval", everyMs: 60_000 },
+          botId: "night-watch",
+          threadId: "thread-bound",
+          threadMode: "continue",
+        }),
+      );
+      yield* service.runNow({ id: created.task.id });
+      expect(sentMessages).toHaveLength(1);
+      // A bound thread pre-exists the schedule — often a user's own
+      // conversation. Stamping it would hand every agent running there the
+      // bot's memory and, for a manager bot, bot-management access. Only
+      // threads the bot launched itself may carry its identity.
+      const botTags = dispatches.filter(
+        (command) =>
+          command.type === "thread.tag.set" &&
+          typeof command.commandId === "string" &&
+          command.commandId.startsWith("bot-tag:"),
+      );
+      expect(botTags).toHaveLength(0);
+    }),
+  ),
+);
+
+it.effect("the dispatch-time bot identity survives a mid-run edit of the schedule", () =>
+  withBotServices(
+    Effect.gen(function* () {
+      const store = yield* BotStore.BotStore;
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      yield* store.write(botProfile("night-watch"), "Stand guard.");
+      yield* store.write(botProfile("other-bot"), "Other.");
+      const created = yield* service.upsert(
+        yield* decodeInput({
+          ...input,
+          schedule: { type: "interval", everyMs: 60_000 },
+          botId: "night-watch",
+        }),
+      );
+      yield* service.runNow({ id: created.task.id });
+      const messageId = lastSentMessageId;
+      expect(messageId).not.toBeNull();
+      // The user reassigns the schedule while the occurrence is still running.
+      yield* service.upsert(
+        yield* decodeInput({
+          ...input,
+          id: created.task.id,
+          schedule: { type: "interval", everyMs: 60_000 },
+          botId: "other-bot",
+        }),
+      );
+      // Identity was frozen at dispatch: the live run is still night-watch.
+      expect(yield* service.botIdForMessage(messageId!)).toBe("night-watch");
     }),
   ),
 );

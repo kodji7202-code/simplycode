@@ -254,10 +254,20 @@ export const makeCollectionStore = <Id extends string, A extends { readonly id: 
     const allocateId = Effect.fn("CollectionStore.allocateId")(function* (name: string) {
       return yield* mutationLock.withPermits(1)(
         Effect.gen(function* () {
-          const base = slugify(name);
+          // Slug length is capped by the id schema, so shrink the base until
+          // even the largest collision suffix still decodes: rejection is
+          // monotone in length, and suffixing an invalid base spun forever
+          // under the mutation lock, deadlocking the whole store.
+          let base = slugify(name);
+          if (base.length === 0) base = input.kind;
+          while (base.length > 1 && input.decodeId(`${base}-999`) === undefined) {
+            base = base.slice(0, -1);
+          }
           const current = yield* SubscriptionRef.get(state);
           const reserved = yield* Ref.get(reservedIds);
-          for (let suffix = 0; ; suffix++) {
+          // Every candidate now decodes by construction; the loop only skips
+          // collisions, so a thousand of them means something is deeply wrong.
+          for (let suffix = 0; suffix < 1_000; suffix++) {
             const candidate = suffix === 0 ? base : `${base}-${suffix + 1}`;
             const decoded = input.decodeId(candidate);
             if (decoded === undefined) continue;
@@ -265,6 +275,11 @@ export const makeCollectionStore = <Id extends string, A extends { readonly id: 
             yield* Ref.update(reservedIds, (ids) => new Set(ids).add(decoded));
             return decoded;
           }
+          return yield* Effect.die(
+            new Error(
+              `Exhausted 1000 slug suffixes for "${name}"; the store state is inconsistent.`,
+            ),
+          );
         }),
       );
     });
