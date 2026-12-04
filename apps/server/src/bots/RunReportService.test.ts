@@ -241,6 +241,72 @@ it.effect("an evicted report is not recreated when its transition is observed ag
   ),
 );
 
+it.effect("a failed write does not mark the transition as observed", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "simplycode-run-reports-" });
+    const path = yield* Path.Path;
+    yield* Effect.gen(function* () {
+      const service = yield* RunReportService.RunReportService;
+      const reportsDir = path.join(baseDir, "run-reports");
+
+      // A file planted where the store expects its directory makes every write
+      // fail: neither the recursive mkdir nor the report file can be created.
+      yield* fs.remove(reportsDir, { recursive: true }).pipe(Effect.ignore);
+      yield* fs.writeFileString(reportsDir, "blocker");
+      const failed = yield* Effect.exit(service.publish(publishInput));
+      expect(Exit.isFailure(failed)).toBe(true);
+
+      yield* fs.remove(reportsDir).pipe(Effect.ignore);
+      const retried = yield* service.publish(publishInput);
+      expect(retried.deduped).toBe(false);
+      const listed = yield* service.list({});
+      expect(listed.reports).toHaveLength(1);
+    }).pipe(
+      Effect.provide(
+        RunReportService.layer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              ServerConfig.layerTest(process.cwd(), baseDir),
+              ServerSettingsService.layerTest({ botRunReportsEnabled: true }),
+              workflowsTest,
+            ),
+          ),
+        ),
+      ),
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect("a backfilled report pruned by retention is not resurrected by its stamp", () =>
+  withService(
+    true,
+    Effect.gen(function* () {
+      const service = yield* RunReportService.RunReportService;
+      // The filler timestamps are explicit: the harness clock sits at the epoch.
+      for (let index = 0; index < 200; index++) {
+        yield* service.publish({
+          ...publishInput,
+          dedupeKey: `filler:${index}`,
+          title: `Filler ${index}`,
+          outcome: "nothing_new",
+          occurredAt: "2030-01-01T00:00:00.000Z",
+        });
+      }
+      // A workflow run first encountered long after it ended backfills with its
+      // transition time, so retention prunes it in the same publish.
+      const backfilled = yield* service.publish({
+        ...publishInput,
+        dedupeKey: "workflow:run-ancient:completed",
+        outcome: "delivered",
+        occurredAt: "2020-01-01T00:00:00.000Z",
+      });
+      const listed = yield* service.list({});
+      expect(listed.reports.some((report) => report.id === backfilled.report.id)).toBe(false);
+    }),
+  ),
+);
+
 it.effect("resumes the exact workflow run the report points at", () =>
   Effect.gen(function* () {
     const answered: Array<{ runId: string; name: string }> = [];

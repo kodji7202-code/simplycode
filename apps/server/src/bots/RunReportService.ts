@@ -126,24 +126,30 @@ export const layer = Layer.effect(
         createdAt: occurredAt ?? now,
         updatedAt: now,
       }).pipe(Effect.mapError((cause) => reportError("Report payload is invalid.", cause)));
-      yield* Ref.update(observed, (seen) => new Map(seen).set(input.dedupeKey, report));
 
       yield* store
         .write(report)
         .pipe(Effect.mapError((cause) => reportError("Could not persist the run report.", cause)));
+      // Recorded only after the write lands: a failed write must not skip the
+      // transition forever, or one disk error loses the report until restart.
+      yield* Ref.update(observed, (seen) => new Map(seen).set(input.dedupeKey, report));
 
       // Bounded retention: drop the oldest beyond the latest RETENTION reports.
       const all = yield* store
         .items()
         .pipe(Effect.mapError((cause) => reportError("Could not read run reports.", cause)));
+      let evicted = false;
       if (all.length > RETENTION) {
         const ordered = [...all].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
         for (const stale of ordered.slice(RETENTION)) {
+          if (stale.id === report.id) evicted = true;
           yield* store.remove(stale.id).pipe(Effect.ignore);
         }
       }
 
-      if (notify) {
+      // A backfilled transition pruned above must not notify or be stamped:
+      // the stamp write would recreate the file retention just removed.
+      if (notify && !evicted) {
         yield* PubSub.publish(notifications, report);
         const stamped = { ...report, notifiedAt: now };
         yield* store
