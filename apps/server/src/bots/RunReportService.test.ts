@@ -526,3 +526,74 @@ it.effect("publishes a needs_you question report for runs with open questions", 
     );
   }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it.effect("retires the answer buttons once the question leaves the snapshot", () =>
+  Effect.gen(function* () {
+    const run = {
+      runId: "run-q2",
+      workflow: "nightly",
+      key: null,
+      version: 1,
+      title: "Nightly sweep",
+      status: "waiting",
+      detail: null,
+      result: null,
+      pauses: 0,
+      retired: false,
+      resumesAt: null,
+      parentRunId: null,
+      parentStep: null,
+      startedAt: "2026-01-01T00:00:00.000Z",
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      endedAt: null,
+    };
+    const question = {
+      runId: "run-q2",
+      name: "ship-it",
+      request: { title: "Ship the release?", choices: ["ship", "hold"] },
+      askedAt: "2026-01-01T00:00:00.000Z",
+      thread: null,
+    };
+    const open = { workflows: [], runs: [run], questions: [question] };
+    const closed = { workflows: [], runs: [run], questions: [] };
+    const workflowsClosing = Layer.succeed(Workflows, {
+      answer: () => Effect.void,
+      resume: () => Effect.void,
+      watch: Stream.make(open, closed),
+    } as unknown as Workflows["Service"]);
+
+    yield* withService(
+      true,
+      Effect.gen(function* () {
+        const service = yield* RunReportService.RunReportService;
+        const found = yield* service.subscribeList({}).pipe(
+          Stream.filter((listed) =>
+            listed.reports.some((report) => {
+              const target = report.resumeTarget;
+              return (
+                report.dedupeKey === "workflow:run-q2:question:ship-it" &&
+                target?.kind === "workflow_question" &&
+                target.choices !== undefined &&
+                target.choices.length === 0
+              );
+            }),
+          ),
+          Stream.runHead,
+        );
+        expect(found._tag).toBe("Some");
+        if (found._tag !== "Some") return;
+        const report = found.value.reports.find(
+          (candidate) => candidate.dedupeKey === "workflow:run-q2:question:ship-it",
+        );
+        expect(report?.outcome).toBe("needs_you");
+        // The report itself survives as history; only the buttons retire.
+        expect(report?.resumeTarget).toMatchObject({
+          kind: "workflow_question",
+          runId: "run-q2",
+          questionName: "ship-it",
+        });
+      }),
+      workflowsClosing,
+    );
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);

@@ -332,6 +332,27 @@ export const layer = Layer.effect(
               : {}),
           }).pipe(Effect.ignore);
         }
+        // Questions answered anywhere — the report button, the Workflows page or
+        // the agent thread — simply vanish from the next snapshot, and answering
+        // a closed question is a silent no-op. Retire the buttons by clearing
+        // the choices: none render, and the merge path can refill them if the
+        // same question ever reopens.
+        const openQuestionKeys = new Set(
+          snapshot.questions.map((question) => `${question.runId}:${question.name}`),
+        );
+        const reports = yield* store.items().pipe(Effect.orElseSucceed(() => []));
+        for (const report of reports) {
+          const target = report.resumeTarget;
+          if (target?.kind !== "workflow_question") continue;
+          if ((target.choices ?? []).length === 0) continue;
+          if (openQuestionKeys.has(`${target.runId}:${target.questionName}`)) continue;
+          const retired = { ...report, resumeTarget: { ...target, choices: [] } };
+          yield* store.write(retired).pipe(Effect.ignore);
+          yield* Ref.update(observed, (seen) => {
+            if (!seen.has(report.dedupeKey)) return seen;
+            return new Map(seen).set(report.dedupeKey, retired);
+          });
+        }
       }),
     ).pipe(Effect.ignoreCause, Effect.forkIn(scope));
 
