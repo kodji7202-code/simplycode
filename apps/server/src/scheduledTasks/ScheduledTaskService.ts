@@ -356,6 +356,15 @@ export interface ScheduledTaskBotHookShape {
    */
   readonly admitRun: (task: ScheduledTask, runKey: string) => Effect.Effect<string | undefined>;
   /**
+   * Runs before the occurrence's message is sent on a bound thread, where the
+   * thread id is known up front. Tainting must land before the content enters
+   * the thread, not after the run becomes runnable. No-op for launches.
+   */
+  readonly beforeDispatch: (
+    task: ScheduledTask,
+    occurrence: ScheduledTaskBotHookOccurrence,
+  ) => Effect.Effect<void>;
+  /**
    * Runs after every successfully dispatched occurrence, on a new thread or a
    * bound one. Where per-occurrence bookkeeping happens: tagging, deadline
    * arming. Keyed by the occurrence's message id, never the thread.
@@ -386,6 +395,7 @@ export class ScheduledTaskBotHook extends Context.Reference<ScheduledTaskBotHook
     defaultValue: (): ScheduledTaskBotHookShape => ({
       prompt: (_task, prompt) => Effect.succeed(prompt),
       admitRun: () => Effect.undefined,
+      beforeDispatch: () => Effect.void,
       afterDispatch: () => Effect.void,
       runtimeCeiling: () => Effect.undefined,
       workspaceConfined: () => Effect.succeed(false),
@@ -1421,24 +1431,39 @@ export const layer = Layer.effect(
                   ),
               )
             : yield* Effect.exit(
-                // The stored selection only seeds fresh threads. A bound run
-                // follows the thread's current provider, so it passes none.
-                sendBound(ThreadId.make(active.threadId), active.projectId, 2).pipe(
-                  Effect.tap(() =>
-                    botHook
-                      .afterDispatch(active, {
-                        threadId: ThreadId.make(active.threadId as string),
-                        messageId,
-                        untrustedInput: webhook !== undefined,
-                      })
-                      .pipe(
-                        Effect.catchCause((cause) =>
-                          Effect.logWarning("Bot after-dispatch bookkeeping failed", cause),
+                // Taint before the content enters the thread: the untrusted
+                // mark sequenced ahead of the send can never lose the race
+                // with a memory proposal from the run it starts.
+                botHook
+                  .beforeDispatch(active, {
+                    threadId: ThreadId.make(active.threadId),
+                    messageId,
+                    untrustedInput: webhook !== undefined,
+                  })
+                  .pipe(
+                    Effect.catchCause((cause) =>
+                      Effect.logWarning("Bot before-dispatch bookkeeping failed", cause),
+                    ),
+                    Effect.andThen(
+                      // The stored selection only seeds fresh threads. A bound run
+                      // follows the thread's current provider, so it passes none.
+                      sendBound(ThreadId.make(active.threadId), active.projectId, 2),
+                    ),
+                    Effect.tap(() =>
+                      botHook
+                        .afterDispatch(active, {
+                          threadId: ThreadId.make(active.threadId as string),
+                          messageId,
+                          untrustedInput: webhook !== undefined,
+                        })
+                        .pipe(
+                          Effect.catchCause((cause) =>
+                            Effect.logWarning("Bot after-dispatch bookkeeping failed", cause),
+                          ),
                         ),
-                      ),
+                    ),
+                    Effect.as(ThreadId.make(active.threadId)),
                   ),
-                  Effect.as(ThreadId.make(active.threadId)),
-                ),
               );
 
         const runSucceeded = result._tag === "Success";

@@ -1,4 +1,4 @@
-// Bots as a user-facing concept: a profile on disk plus threads it launches.
+﻿// Bots as a user-facing concept: a profile on disk plus threads it launches.
 // Bot automations are ordinary scheduled tasks carrying a `botId`; this service
 // owns profile CRUD, run-now launches, and the ScheduledTaskBotHook that wraps
 // prompts, tags threads, and blocks tasks whose bot is gone or disabled.
@@ -25,6 +25,7 @@ import {
   CommandId,
   isRuntimeModeAbove,
   MessageId,
+  type ScheduledTask,
   unattendedProfileInstructions,
   unattendedRuntimeCeiling,
   UNTRUSTED_INPUT_THREAD_TAG,
@@ -152,6 +153,35 @@ export const botHookLayer = Layer.unwrap(
       return undefined;
     });
 
+    // One commandId per occurrence either way: tagging before dispatch (bound
+    // threads) and tagging after (launches) replay into the same taint.
+    const taintUntrusted = (
+      task: ScheduledTask,
+      occurrence: ScheduledTasks.ScheduledTaskBotHookOccurrence,
+    ) =>
+      occurrence.untrustedInput === true
+        ? orchestrator
+            .dispatch({
+              type: "thread.tag.set",
+              commandId: CommandId.make(`untrusted-taint:${occurrence.messageId}`),
+              threadId: occurrence.threadId,
+              tag: UNTRUSTED_INPUT_THREAD_TAG,
+              tagged: true,
+            })
+            .pipe(
+              Effect.catchCause(() =>
+                Effect.logWarning("Could not tag a webhook-tainted thread", { taskId: task.id }),
+              ),
+            )
+        : Effect.void;
+
+    const beforeDispatch: ScheduledTasks.ScheduledTaskBotHookShape["beforeDispatch"] = Effect.fn(
+      "ScheduledTaskBotHook.beforeDispatch",
+    )(function* (task, occurrence) {
+      if (task.botId === undefined) return;
+      yield* taintUntrusted(task, occurrence);
+    });
+
     const afterDispatch: ScheduledTasks.ScheduledTaskBotHookShape["afterDispatch"] = Effect.fn(
       "ScheduledTaskBotHook.afterDispatch",
     )(function* (task, occurrence) {
@@ -171,21 +201,9 @@ export const botHookLayer = Layer.unwrap(
             Effect.logWarning("Could not tag a bot thread", { taskId: task.id }),
           ),
         );
-      if (occurrence.untrustedInput === true) {
-        yield* orchestrator
-          .dispatch({
-            type: "thread.tag.set",
-            commandId: CommandId.make(`untrusted-taint:${occurrence.messageId}`),
-            threadId: occurrence.threadId,
-            tag: UNTRUSTED_INPUT_THREAD_TAG,
-            tagged: true,
-          })
-          .pipe(
-            Effect.catchCause(() =>
-              Effect.logWarning("Could not tag a webhook-tainted thread", { taskId: task.id }),
-            ),
-          );
-      }
+      // Launches only tag here: the thread does not exist before the launch,
+      // so there is nothing to taint earlier. The commandId dedupes the bound case.
+      yield* taintUntrusted(task, occurrence);
       const bot = yield* store.find(task.botId).pipe(Effect.orElseSucceed(() => undefined));
       if (bot === undefined) return;
       const unattended = yield* activeUnattendedProfile(bot);
@@ -279,6 +297,7 @@ export const botHookLayer = Layer.unwrap(
     return Layer.succeed(ScheduledTasks.ScheduledTaskBotHook, {
       prompt,
       admitRun,
+      beforeDispatch,
       afterDispatch,
       onRunFinished,
       onDispatchFailed,
