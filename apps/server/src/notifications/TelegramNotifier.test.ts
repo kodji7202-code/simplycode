@@ -989,6 +989,12 @@ describe("telegramNotificationForRunReport", () => {
     }
   });
 
+  it("returns null for bot-sourced reports, which the thread notifier already covers", () => {
+    for (const outcome of ["delivered", "needs_you", "failed"] as const) {
+      assert.isNull(telegramNotificationForRunReport(report({ sourceKind: "bot", outcome })));
+    }
+  });
+
   it("formats delivered, needs_you and failed reports with outcome and evidence", () => {
     for (const outcome of ["delivered", "needs_you", "failed"] as const) {
       const text = telegramNotificationForRunReport(report({ outcome }));
