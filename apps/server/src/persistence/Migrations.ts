@@ -1,4 +1,4 @@
-import * as Migrator from "effect/sql/Migrator";
+﻿import * as Migrator from "effect/sql/Migrator";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import {
@@ -121,6 +121,7 @@ import Migration0110 from "./Migrations/110_Workflows.ts";
 import Migration0111 from "./Migrations/111_SupersededRunAttemptIndex.ts";
 import Migration0112 from "./Migrations/112_ScheduledTaskBotId.ts";
 import Migration0113 from "./Migrations/113_ScheduledTaskLastRunThreadId.ts";
+import Migration0114 from "./Migrations/114_BotRunIdentity.ts";
 
 const migrationEntries = [
   [1, "OrchestrationEvents", Migration0001],
@@ -237,6 +238,7 @@ const migrationEntries = [
   [111, "SupersededRunAttemptIndex", Migration0111],
   [112, "ScheduledTaskBotId", Migration0112],
   [113, "ScheduledTaskLastRunThreadId", Migration0113],
+  [114, "BotRunIdentity", Migration0114],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
