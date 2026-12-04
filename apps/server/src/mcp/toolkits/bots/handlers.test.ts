@@ -188,6 +188,8 @@ const layerToolkit = (input: {
   readonly callerRuns?: ReadonlyArray<Record<string, unknown>>;
   readonly callerMessages?: ReadonlyArray<Record<string, unknown>>;
   readonly scheduledTasks?: ReadonlyArray<Record<string, unknown>>;
+  /** The dispatch-frozen bot identity per occurrence message id. */
+  readonly messageBotIds?: Readonly<Record<string, string>>;
 }) => {
   const calls: Array<unknown> = [];
   const storedMemories = new Map(input.memories ?? []);
@@ -370,6 +372,7 @@ const layerToolkit = (input: {
   });
   const layerScheduledTasks = Layer.mock(ScheduledTaskService.ScheduledTaskService)({
     list: () => Effect.succeed({ tasks: [...(input.scheduledTasks ?? [])] } as never),
+    botIdForMessage: (messageId) => Effect.succeed((input.messageBotIds ?? {})[messageId]),
   });
   return {
     calls,
@@ -1493,14 +1496,14 @@ it.effect("remember and read_memory_notes refuse non-bot threads", () => {
 
 it.effect("remember keys the note by the running occurrence's bot, not the thread tag", () => {
   // The thread belongs to planner (its tag says so), but the run being served
-  // came from dev's scheduled task: reusing a thread must not mix dev's notes
-  // into planner's log.
+  // was dispatched as dev — frozen at dispatch time, so even a mid-run edit
+  // of the schedule's bot binding cannot move the live run's identity.
   const { layer, noteCalls } = layerToolkit({
     bots: [plannerBot(), plannerBot({ id: "dev", name: "Dev" })],
     callerTags: [botThreadTag(BotId.make("planner"))],
     callerRuns: [{ userMessageId: "msg-1", status: "running", ordinal: 3 }],
     callerMessages: [{ id: "msg-1", scheduledTaskId: "task-1" }],
-    scheduledTasks: [{ id: "task-1", botId: "dev" }],
+    messageBotIds: { "msg-1": "dev" },
   });
   return Effect.gen(function* () {
     const saved = yield* callTool("remember", { text: "ran the migration" });
@@ -1525,4 +1528,25 @@ it.effect("interactive turns in a bot's own thread keep resolving by the tag", (
     yield* callTool("remember", { text: "user preference" });
     expect(noteCalls).toEqual([{ botId: "planner", untrusted: false }]);
   }).pipe(Effect.provide(layer));
+});
+
+it.effect("delegate_to_bot refuses self-delegation on an untagged bound thread", () => {
+  // A bot running a bound occurrence carries no thread tag, so a tag-only
+  // guard would let it delegate to itself and launch a duplicate of the very
+  // run calling. The frozen occurrence identity closes the guard.
+  const { layer } = layerToolkit({
+    bots: [plannerBot()],
+    callerRuns: [{ userMessageId: "msg-1", status: "running", ordinal: 3 }],
+    callerMessages: [{ id: "msg-1", scheduledTaskId: "task-1" }],
+    messageBotIds: { "msg-1": "planner" },
+  });
+  return Effect.gen(function* () {
+    expect(
+      declaredFailure(
+        yield* callTool("delegate_to_bot", { botId: "planner", task: "hi" }).pipe(
+          Effect.provide(layer),
+        ),
+      ),
+    ).toMatchObject({ code: "invalid_request", message: "A bot cannot delegate to itself." });
+  });
 });

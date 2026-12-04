@@ -49,10 +49,10 @@ import { BotsToolkit } from "./tools.ts";
 const botIdFromTags = (tags: ReadonlyArray<string> | undefined): string | null =>
   tags?.find((tag) => tag.startsWith("bot:"))?.slice("bot:".length) ?? null;
 
-// A reused thread keeps the first bot's tag while another bot runs in it, so
-// tags cannot say who is running now. The active run's message knows its
-// scheduled task and the task its bot; the tag stays the fallback for
-// interactive turns. Lookup failures degrade to the tag, never to a refusal.
+// Tags say whose home a thread is, not who is running in it. The scheduler
+// freezes each occurrence's bot at dispatch time — editing the task mid-run
+// cannot move a live run's identity — and the tag is the interactive
+// fallback. Lookup failures degrade to the tag, never to a refusal.
 const resolveCallerBotId = Effect.fn("bots.resolveCallerBotId")(function* (
   caller: OrchestrationV2ThreadShell,
   threads: Caller["threads"],
@@ -69,17 +69,12 @@ const resolveCallerBotId = Effect.fn("bots.resolveCallerBotId")(function* (
       )
       .sort((a, b) => b.ordinal - a.ordinal)[0];
     if (active === undefined) return null;
-    const { messages } = yield* threads.getThreadRecords(caller.id, ["messages"], {
-      messageIds: [active.userMessageId],
-    });
-    const taskId = messages.find((message) => message.id === active.userMessageId)?.scheduledTaskId;
-    if (taskId === undefined) return null;
     // Optional like the peer-forwarding lookup in McpToolAccess: the merged
     // server graph carries the singleton, and absence degrades to the tag.
     const scheduledTasks = yield* Effect.serviceOption(ScheduledTaskService.ScheduledTaskService);
     if (Option.isNone(scheduledTasks)) return null;
-    const { tasks } = yield* scheduledTasks.value.list();
-    return tasks.find((task) => task.id === taskId)?.botId ?? null;
+    const frozen = yield* scheduledTasks.value.botIdForMessage(active.userMessageId);
+    return frozen === undefined ? null : frozen;
   }).pipe(Effect.catchCause(() => Effect.succeed(null)));
   return running ?? botIdFromTags(caller.tags);
 });
@@ -232,7 +227,7 @@ const handlers = {
       const service = yield* OrchestratorMcpService.OrchestratorMcpService;
       const store = yield* BotStore;
       const orchestrator = yield* Orchestrator.OrchestratorV2;
-      const { scope, caller } = yield* readCaller();
+      const { scope, caller, threads } = yield* readCaller();
       const { bot, soul, memory, user, skills, skillsDir } = yield* store
         .get(input.botId)
         .pipe(Effect.mapError(() => invalidRequest("Bot not found.")));
@@ -240,7 +235,10 @@ const handlers = {
       if (caller === undefined) {
         return yield* invalidRequest("delegate_to_bot runs inside a T3 thread.");
       }
-      if (caller.tags?.includes(botThreadTag(input.botId)) === true) {
+      // The tag alone misses a bot running in an untagged bound thread, where
+      // delegating to itself would launch a duplicate of the very run calling.
+      const callerBotId = yield* resolveCallerBotId(caller, threads);
+      if (callerBotId === input.botId) {
         return yield* invalidRequest("A bot cannot delegate to itself.");
       }
       const teamStore = yield* TeamStore;

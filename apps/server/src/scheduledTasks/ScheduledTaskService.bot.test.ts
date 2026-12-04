@@ -716,3 +716,35 @@ it.effect("never stamps bot identity on a pre-existing bound thread", () =>
     }),
   ),
 );
+
+it.effect("the dispatch-time bot identity survives a mid-run edit of the schedule", () =>
+  withBotServices(
+    Effect.gen(function* () {
+      const store = yield* BotStore.BotStore;
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      yield* store.write(botProfile("night-watch"), "Stand guard.");
+      yield* store.write(botProfile("other-bot"), "Other.");
+      const created = yield* service.upsert(
+        yield* decodeInput({
+          ...input,
+          schedule: { type: "interval", everyMs: 60_000 },
+          botId: "night-watch",
+        }),
+      );
+      yield* service.runNow({ id: created.task.id });
+      const messageId = lastSentMessageId;
+      expect(messageId).not.toBeNull();
+      // The user reassigns the schedule while the occurrence is still running.
+      yield* service.upsert(
+        yield* decodeInput({
+          ...input,
+          id: created.task.id,
+          schedule: { type: "interval", everyMs: 60_000 },
+          botId: "other-bot",
+        }),
+      );
+      // Identity was frozen at dispatch: the live run is still night-watch.
+      expect(yield* service.botIdForMessage(messageId!)).toBe("night-watch");
+    }),
+  ),
+);

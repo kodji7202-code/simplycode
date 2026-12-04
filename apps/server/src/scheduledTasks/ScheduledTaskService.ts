@@ -277,6 +277,10 @@ export class ScheduledTaskService extends Context.Service<
   ScheduledTaskService,
   {
     readonly list: () => Effect.Effect<ScheduledTaskListResult, ScheduledTaskError>;
+    /** The bot a dispatch was frozen with, keyed by its occurrence message. */
+    readonly botIdForMessage: (
+      messageId: string,
+    ) => Effect.Effect<string | undefined, ScheduledTaskError>;
     readonly subscribeList: () => Stream.Stream<ScheduledTaskListResult, ScheduledTaskError>;
     readonly upsert: (
       input: ScheduledTaskUpsertInput,
@@ -1326,6 +1330,17 @@ export const layer = Layer.effect(
               ),
             );
 
+        // Freeze which bot this occurrence runs as before the message exists:
+        // the task's bot binding can be edited mid-run, and identity resolving
+        // through it would hand the old run the new bot's privileges.
+        if (active.botId !== undefined) {
+          yield* sql`INSERT OR IGNORE INTO scheduled_task_bot_identities (message_id, bot_id, recorded_at) VALUES (${messageId}, ${active.botId}, ${startedAtIso})`.pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Could not record a bot run identity.", cause),
+            ),
+          );
+        }
+
         yield* notifyChanged;
 
         const threadMode = scheduledTaskThreadMode(active);
@@ -1791,6 +1806,14 @@ export const layer = Layer.effect(
           timeZone: DateTime.zoneToString(DateTime.zoneMakeLocal()),
         })),
         Effect.mapError((cause) => taskError("Could not list schedule tasks.", { cause })),
+      );
+
+    const botIdForMessage: ScheduledTaskService["Service"]["botIdForMessage"] = (messageId) =>
+      sql<{ readonly bot_id: string }>`
+        SELECT bot_id FROM scheduled_task_bot_identities WHERE message_id = ${messageId}
+      `.pipe(
+        Effect.map((rows) => rows[0]?.bot_id),
+        Effect.mapError((cause) => taskError("Could not read a bot run identity.", { cause })),
       );
 
     const subscribeList: ScheduledTaskService["Service"]["subscribeList"] = () =>
@@ -3078,6 +3101,7 @@ export const layer = Layer.effect(
 
     return ScheduledTaskService.of({
       list,
+      botIdForMessage,
       subscribeList,
       upsert,
       setEnabled,
