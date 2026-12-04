@@ -168,8 +168,11 @@ const WORKFLOW_STATUS_WORD = {
   cancelled: "cancelled",
 } as const;
 
+// resumesAt is part of the identity: a pause that retries automatically and
+// one waiting for a manual resume are different states even when the error
+// detail repeats, or exhausting the retries never alerts.
 const workflowIdentity = (run: WorkflowRun, questionNames: string): string =>
-  `${run.status}|${run.detail ?? ""}|${questionNames}`;
+  `${run.status}|${run.detail ?? ""}|${run.resumesAt ?? ""}|${questionNames}`;
 
 /**
  * Runs that changed since the previous snapshot, with the message each earns.

@@ -390,6 +390,36 @@ describe("diffWorkflowRuns", () => {
     assert.lengthOf(retrying.messages, 0);
   });
 
+  it("alerts when the retries are exhausted even if the error detail repeats", () => {
+    const running = diffWorkflowRuns({
+      previous: new Map(),
+      snapshot: snapshot([workflowRun({ status: "running" })]),
+      baseline: false,
+    });
+    const autoRetry = diffWorkflowRuns({
+      previous: running.next,
+      snapshot: snapshot([
+        workflowRun({
+          status: "paused",
+          detail: "step timed out",
+          resumesAt: "2026-09-04T12:05:00.000Z",
+        }),
+      ]),
+      baseline: false,
+    });
+    assert.lengthOf(autoRetry.messages, 0);
+    // The last automatic retry fails the same way: nothing but resumesAt changes.
+    const exhausted = diffWorkflowRuns({
+      previous: autoRetry.next,
+      snapshot: snapshot([
+        workflowRun({ status: "paused", detail: "step timed out", resumesAt: null }),
+      ]),
+      baseline: false,
+    });
+    assert.lengthOf(exhausted.messages, 1);
+    assert.include(exhausted.messages[0]!, "paused, needs a manual resume");
+  });
+
   it("reports a stopped run as failed and a cancelled run as cancelled", () => {
     const base = diffWorkflowRuns({
       previous: new Map(),
