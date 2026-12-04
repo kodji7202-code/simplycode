@@ -17,6 +17,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
@@ -79,6 +80,11 @@ export const layer = Layer.effect(
       decodeId: (value) => (value.length > 0 ? value : undefined),
     });
     const notifications = yield* PubSub.unbounded<BotRunReport>();
+    // Checkpoint independent of the retained files: eviction must not make a
+    // transition look unreported, or every snapshot recreates old reports and
+    // crowds out newer ones. In-memory only — after a restart a republished
+    // transition self-evicts through its transition-time createdAt.
+    const observed = yield* Ref.make<ReadonlyMap<string, BotRunReport>>(new Map());
 
     const isEnabled = Effect.map(settings.getSettings, (s) => s.botRunReportsEnabled).pipe(
       Effect.catchTags({ ServerSettingsError: () => Effect.succeed(false) }),
@@ -97,22 +103,30 @@ export const layer = Layer.effect(
       if (duplicate !== undefined) {
         return { report: duplicate, deduped: true } satisfies BotRunReportPublishResult;
       }
+      const alreadyObserved = (yield* Ref.get(observed)).get(input.dedupeKey);
+      if (alreadyObserved !== undefined) {
+        return { report: alreadyObserved, deduped: true } satisfies BotRunReportPublishResult;
+      }
 
       const now = DateTime.formatIso(yield* DateTime.now);
       const notify = shouldNotifyForRunReport({ outcome: input.outcome, notifiedAt: null });
       const id = yield* store
         .allocateId(input.title)
         .pipe(Effect.mapError((cause) => reportError("Could not allocate a report id.", cause)));
+      const { occurredAt, ...reportFields } = input;
       const report = yield* decodeReport({
-        ...input,
+        ...reportFields,
         evidence: input.evidence ?? [],
         id,
         // Stamped after the notification is enqueued below, never before: consumers
         // gate on notifiedAt being null, so a pre-stamped event can never be delivered.
         notifiedAt: null,
-        createdAt: now,
+        // Transition time when the caller knows it: a republished old transition
+        // sorts as the oldest report instead of jumping ahead of newer ones.
+        createdAt: occurredAt ?? now,
         updatedAt: now,
       }).pipe(Effect.mapError((cause) => reportError("Report payload is invalid.", cause)));
+      yield* Ref.update(observed, (seen) => new Map(seen).set(input.dedupeKey, report));
 
       yield* store
         .write(report)
@@ -209,6 +223,7 @@ export const layer = Layer.effect(
               outcome: "needs_you",
               summary: questionTitle,
               workflowRunId: run.runId,
+              occurredAt: question.askedAt,
               resumeTarget: {
                 kind: "workflow_question" as const,
                 runId: run.runId,
@@ -253,6 +268,7 @@ export const layer = Layer.effect(
             outcome,
             summary: run.detail ?? run.title,
             workflowRunId: run.runId,
+            occurredAt: run.endedAt ?? run.updatedAt,
             evidence: [
               {
                 label: run.title,

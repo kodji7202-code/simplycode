@@ -193,6 +193,54 @@ it.effect("dedupes on publish: one report, one notification", () =>
   ),
 );
 
+it.effect("uses the transition time as createdAt when the caller provides it", () =>
+  withService(
+    true,
+    Effect.gen(function* () {
+      const service = yield* RunReportService.RunReportService;
+      const result = yield* service.publish({
+        ...publishInput,
+        occurredAt: "2025-12-01T10:00:00.000Z",
+      });
+      expect(result.report.createdAt).toBe("2025-12-01T10:00:00.000Z");
+    }),
+  ),
+);
+
+it.effect("an evicted report is not recreated when its transition is observed again", () =>
+  withService(
+    true,
+    Effect.gen(function* () {
+      const service = yield* RunReportService.RunReportService;
+      // Far in the past, so retention eviction always picks it first.
+      const old = { ...publishInput, occurredAt: "2020-01-01T00:00:00.000Z" };
+      const first = yield* service.publish(old);
+      expect(first.deduped).toBe(false);
+      // Fill the store past the retention cap, evicting the old report file.
+      // The filler timestamps are explicit: the harness clock sits at the epoch,
+      // so only an explicit future time keeps them newer than the old report.
+      for (let index = 0; index < 201; index++) {
+        yield* service.publish({
+          ...publishInput,
+          dedupeKey: `filler:${index}`,
+          title: `Filler ${index}`,
+          outcome: "nothing_new",
+          occurredAt: "2030-01-01T00:00:00.000Z",
+        });
+      }
+      const beforeRevisit = yield* service.list({});
+      expect(beforeRevisit.reports.some((report) => report.id === first.report.id)).toBe(false);
+
+      // The workflow watcher revisits the evicted transition on the next snapshot.
+      const second = yield* service.publish(old);
+      expect(second.deduped).toBe(true);
+      expect(second.report.id).toBe(first.report.id);
+      const listed = yield* service.list({});
+      expect(listed.reports.some((report) => report.id === first.report.id)).toBe(false);
+    }),
+  ),
+);
+
 it.effect("resumes the exact workflow run the report points at", () =>
   Effect.gen(function* () {
     const answered: Array<{ runId: string; name: string }> = [];
