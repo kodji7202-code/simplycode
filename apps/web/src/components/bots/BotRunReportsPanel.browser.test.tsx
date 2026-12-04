@@ -162,6 +162,45 @@ describe("BotRunReportsPanel", () => {
     expect(generic).toBeUndefined();
   });
 
+  it("labels blank choices visibly and submits the exact literal", async () => {
+    harness.resumeCalls.length = 0;
+    harness.queryData.reports = [
+      report({
+        id: "report-blanks",
+        outcome: "needs_you",
+        resumeTarget: {
+          kind: "workflow_question",
+          runId: "run-9",
+          questionName: "ship-it",
+          choices: ["Proceed", "", " "],
+        },
+      }),
+    ];
+    await using screen = await render(
+      <BotRunReportsPanel environmentId={"env-1" as never} canOperate={true} />,
+    );
+    await vi.waitFor(() => {
+      expect(screen.container.textContent).toContain("Blank answer 1");
+    });
+    // Two blank literals both get visible, distinct names.
+    expect(screen.container.textContent).toContain("Blank answer 2");
+    const buttons = [...screen.container.querySelectorAll("button")];
+    const firstBlank = buttons.find((candidate) => candidate.textContent === "Blank answer 1");
+    const secondBlank = buttons.find((candidate) => candidate.textContent === "Blank answer 2");
+    expect(firstBlank).toBeDefined();
+    expect(secondBlank).toBeDefined();
+    firstBlank!.click();
+    await vi.waitFor(() => {
+      expect(harness.resumeCalls).toHaveLength(1);
+    });
+    expect(harness.resumeCalls[0]?.input.choice).toBe("");
+    secondBlank!.click();
+    await vi.waitFor(() => {
+      expect(harness.resumeCalls).toHaveLength(2);
+    });
+    expect(harness.resumeCalls[1]?.input.choice).toBe(" ");
+  });
+
   it("disables the resume action through the gate without the operate permission", async () => {
     harness.resumeCalls.length = 0;
     harness.canOperate = false;

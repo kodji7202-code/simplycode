@@ -152,19 +152,35 @@ function ReportRow({
           ) : report.resumeTarget?.kind === "workflow_question" ? (
             // ask() only accepts one of its declared choices, so each gets its
             // own button; without them any answer is rejected by the workflow.
-            (report.resumeTarget.choices ?? []).map((choice) => (
-              <Button
-                key={choice}
-                size="sm"
-                variant="outline"
-                disabled={!canOperate}
-                onClick={() => {
-                  void resume({ environmentId, input: { reportId: report.id, choice } });
-                }}
-              >
-                {choice}
-              </Button>
-            ))
+            // Blank literals submit verbatim but get a visible label, numbered
+            // when several blanks need telling apart.
+            (() => {
+              const choices = report.resumeTarget.choices ?? [];
+              const blankCount = choices.filter((candidate) => candidate.trim() === "").length;
+              let blankSeen = 0;
+              return choices.map((choice, choiceIndex) => {
+                const blank = choice.trim() === "";
+                if (blank) blankSeen += 1;
+                const label = blank
+                  ? blankCount > 1
+                    ? `${gt("Blank answer")} ${blankSeen}`
+                    : gt("Blank answer")
+                  : choice;
+                return (
+                  <Button
+                    key={`${choiceIndex}:${choice}`}
+                    size="sm"
+                    variant="outline"
+                    disabled={!canOperate}
+                    onClick={() => {
+                      void resume({ environmentId, input: { reportId: report.id, choice } });
+                    }}
+                  >
+                    {label}
+                  </Button>
+                );
+              });
+            })()
           ) : (
             <Button
               size="sm"
