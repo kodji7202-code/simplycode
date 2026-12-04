@@ -195,3 +195,28 @@ it.effect("the untrusted-input flag survives on the stored proposal", () =>
     }),
   ),
 );
+
+it.effect(
+  "accept appends a note whose citation is only a substring of a longer existing note",
+  () =>
+    withService(true, (service, store) =>
+      Effect.gen(function* () {
+        // The longer note ends with exactly what the shorter proposal's citation
+        // will be: same trailing text, same thread and run. A plain substring
+        // test would call the proposal already applied and silently drop it.
+        yield* store.writeMemory(
+          BotId.make("planner"),
+          "Always ask before posting externally. (source: thread thread-1, run run-1)",
+        );
+        const proposal = yield* service.propose({
+          ...proposeInput,
+          text: "ask before posting externally.",
+        });
+        yield* service.accept({ proposalId: proposal.id });
+        expect(yield* memoryOf(store)).toBe(
+          "Always ask before posting externally. (source: thread thread-1, run run-1)" +
+            "\n\nask before posting externally. (source: thread thread-1, run run-1)",
+        );
+      }),
+    ),
+);

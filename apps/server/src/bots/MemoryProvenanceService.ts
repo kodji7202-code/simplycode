@@ -99,7 +99,22 @@ const visible = (items: ReadonlyArray<BotMemoryProposal>, input: BotMemoryPropos
  */
 const alreadyApplied = (memory: string, proposal: BotMemoryProposal): boolean => {
   const citation = formatMemoryProposalCitation(proposal);
-  return proposal.mode === "replace" ? memory.trim() === citation : memory.includes(citation);
+  if (proposal.mode === "replace") return memory.trim() === citation;
+  // Appends land as blank-line-separated blocks, so containment must match a
+  // whole block: a plain substring test also hits the tail of a longer note
+  // sharing the source suffix and would drop a note that was never written.
+  let index = memory.indexOf(citation);
+  while (index !== -1) {
+    const end = index + citation.length;
+    const blockStart = index === 0 || memory.slice(index - 2, index) === "\n\n";
+    const blockEnd =
+      end === memory.length ||
+      memory.slice(end).trim().length === 0 ||
+      memory.slice(end, end + 2) === "\n\n";
+    if (blockStart && blockEnd) return true;
+    index = memory.indexOf(citation, index + 1);
+  }
+  return false;
 };
 
 export const layer = Layer.effect(
