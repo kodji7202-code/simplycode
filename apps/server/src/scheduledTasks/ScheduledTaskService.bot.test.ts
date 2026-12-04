@@ -1,4 +1,4 @@
-﻿import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { BotId, BotProfile, ScheduledTaskUpsertInput } from "@t3tools/contracts";
@@ -90,12 +90,20 @@ const reportFires: Array<{
   readonly evidence: ReadonlyArray<{ readonly kind: string; readonly reference: string }>;
 }> = [];
 let reportFired: Deferred.Deferred<void> | null = null;
+let reportFiredTwice: Deferred.Deferred<void> | null = null;
 let interruptFired: Deferred.Deferred<void> | null = null;
 let lastSentMessageId: string | null = null;
 let assistantTextForRun = "Shipped the fixes.";
 let sendShouldFail = false;
 let runStatusForDeadline = "running";
 let lastBaseDir = "";
+// Overlapping-occurrence controls: with the gate set every waitForThread stalls
+// until the test opens it, and multiRunTracking exposes one run per message id
+// instead of only the latest, so two occurrences can coexist in the mock.
+let waitOutcomeStatus = "completed";
+let waitGateForOutcome: Deferred.Deferred<void> | null = null;
+let multiRunTracking = false;
+const sentMessageIds: Array<string> = [];
 
 const botLayer = (baseDir: string) => {
   const botStoreLayer = BotStore.layer.pipe(
@@ -112,6 +120,7 @@ const botLayer = (baseDir: string) => {
     sendToThread: (input) =>
       Effect.sync(() => {
         lastSentMessageId = input.messageId as string;
+        sentMessageIds.push(input.messageId as string);
         hookEvents.push(`send:${input.messageId as string}`);
         if (sendOccurred !== null) Deferred.doneUnsafe(sendOccurred, Exit.void);
         sentMessages.push({
@@ -131,19 +140,28 @@ const botLayer = (baseDir: string) => {
       } as never),
     getProjectThreadRecords: (_thread, keys) =>
       Effect.succeed({
-        runs:
-          (keys as ReadonlyArray<string>).includes("runs") && lastSentMessageId !== null
-            ? [{ id: "run-1", userMessageId: lastSentMessageId, status: runStatusForDeadline }]
-            : [],
+        runs: (keys as ReadonlyArray<string>).includes("runs")
+          ? multiRunTracking
+            ? sentMessageIds.map((messageId, index) => ({
+                id: `run-${index + 1}`,
+                userMessageId: messageId,
+                status: runStatusForDeadline,
+              }))
+            : lastSentMessageId !== null
+              ? [{ id: "run-1", userMessageId: lastSentMessageId, status: runStatusForDeadline }]
+              : []
+          : [],
         turnItems: (keys as ReadonlyArray<string>).includes("turnItems")
           ? [{ type: "assistant_message", text: assistantTextForRun }]
           : [],
         messages: [],
       } as never),
-    waitForThread: () =>
-      Effect.succeed({
-        run: { id: "run-1", status: "completed" },
-      } as never),
+    waitForThread: (input) =>
+      Effect.gen(function* () {
+        if (waitGateForOutcome !== null) yield* Deferred.await(waitGateForOutcome);
+        const runId = (input as { runId?: string }).runId ?? "run-1";
+        return { run: { id: runId, status: waitOutcomeStatus } } as never;
+      }),
     interruptThread: (input) =>
       Effect.sync(() => {
         interrupts.push({
@@ -207,6 +225,7 @@ const botLayer = (baseDir: string) => {
             Effect.sync(() => {
               if (input.initialMessage?.messageId !== undefined) {
                 lastSentMessageId = input.initialMessage.messageId as string;
+                sentMessageIds.push(input.initialMessage.messageId as string);
               }
               launchedMessages.push({
                 text: input.initialMessage?.text ?? "",
@@ -235,6 +254,9 @@ const botLayer = (baseDir: string) => {
               });
               if (reportFired !== null) {
                 Deferred.doneUnsafe(reportFired, Exit.void);
+              }
+              if (reportFires.length >= 2 && reportFiredTwice !== null) {
+                Deferred.doneUnsafe(reportFiredTwice, Exit.void);
               }
             }),
         }),
@@ -275,8 +297,13 @@ const withBotServices = <A, E>(
     interrupts.length = 0;
     reportFires.length = 0;
     reportFired = yield* Deferred.make<void>();
+    reportFiredTwice = yield* Deferred.make<void>();
     interruptFired = yield* Deferred.make<void>();
     lastSentMessageId = null;
+    waitOutcomeStatus = "completed";
+    waitGateForOutcome = null;
+    multiRunTracking = false;
+    sentMessageIds.length = 0;
     assistantTextForRun = "Shipped the fixes.";
     sendShouldFail = false;
     runStatusForDeadline = "running";
@@ -469,6 +496,38 @@ it.effect("fires the run report hook with failed classification on dispatch fail
       const fire = reportFires[0]!;
       expect(fire.outcome).toBe("failed");
       expect(fire.dedupeKey.endsWith(":failed")).toBe(true);
+    }),
+  ),
+);
+
+it.effect("reports a failure even when a newer occurrence has moved the task row on", () =>
+  withBotServices(
+    Effect.gen(function* () {
+      multiRunTracking = true;
+      waitOutcomeStatus = "failed";
+      waitGateForOutcome = yield* Deferred.make<void>();
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const created = yield* service.upsert(
+        yield* decodeInput({
+          ...input,
+          schedule: { type: "interval", everyMs: 60_000 },
+        }),
+      );
+      // Both occurrences dispatch while their outcome watchers stall on the
+      // gate; the clock moves between them so the row provably tracks the
+      // newer one when the older run fails.
+      const first = yield* service.runNow({ id: created.task.id });
+      yield* TestClock.adjust("1 minute");
+      const second = yield* service.runNow({ id: created.task.id });
+      expect(first.task.lastRunAt).not.toBe(second.task.lastRunAt);
+      yield* Deferred.complete(waitGateForOutcome, Effect.void);
+      expect(reportFiredTwice).not.toBeNull();
+      yield* Deferred.await(reportFiredTwice!);
+      // The superseded occurrence still reports its failure: two distinct
+      // dedupe keys, one per occurrence timestamp.
+      expect(reportFires).toHaveLength(2);
+      expect(reportFires.every((fire) => fire.outcome === "failed")).toBe(true);
+      expect(reportFires[0]?.dedupeKey).not.toBe(reportFires[1]?.dedupeKey);
     }),
   ),
 );

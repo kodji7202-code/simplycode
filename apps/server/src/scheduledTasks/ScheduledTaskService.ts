@@ -1187,20 +1187,20 @@ export const layer = Layer.effect(
       `;
       if (updated.length > 0) {
         yield* notifyChanged;
-        const finishedTask = yield* findTask(taskId).pipe(Effect.orElseSucceed(() => null));
-        if (finishedTask !== null) {
-          yield* fireRunReport({
-            task: finishedTask,
-            threadId,
-            startedAtIso,
-            outcome: "failed",
-            dedupeKey: `scheduled_task:${finishedTask.id}:${startedAtIso}:failed`,
-            summary: error,
-            error,
-            evidence: [{ label: finishedTask.title, kind: "thread", reference: threadId }],
-          });
-        }
       }
+      // The update correctly refuses to overwrite a newer occurrence's state,
+      // but the failure still happened: report every terminal failure from the
+      // dispatched snapshot, independent of what the task row tracks now.
+      yield* fireRunReport({
+        task: active,
+        threadId,
+        startedAtIso,
+        outcome: "failed",
+        dedupeKey: `scheduled_task:${active.id}:${startedAtIso}:failed`,
+        summary: error,
+        error,
+        evidence: [{ label: active.title, kind: "thread", reference: threadId }],
+      });
     });
 
     const runTask = Effect.fn("ScheduledTaskService.runTask")(function* (
