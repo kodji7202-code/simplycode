@@ -200,7 +200,7 @@ export function diffWorkflowRuns(input: {
     let headline: string | null = null;
     if (word !== undefined) {
       headline = `Pipeline "${run.title}": ${word}`;
-    } else if (run.status === "paused") {
+    } else if (run.status === "paused" && run.resumesAt === null) {
       headline = `Pipeline "${run.title}": paused, needs a manual resume`;
     } else if (run.status === "waiting" && questions.length > 0) {
       headline = `Pipeline "${run.title}": needs a decision`;

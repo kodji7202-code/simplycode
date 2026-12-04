@@ -374,6 +374,22 @@ describe("diffWorkflowRuns", () => {
     assert.lengthOf(repeat.messages, 0);
   });
 
+  it("stays quiet for a pause with an automatic retry scheduled", () => {
+    const running = diffWorkflowRuns({
+      previous: new Map(),
+      snapshot: snapshot([workflowRun({ status: "running" })]),
+      baseline: false,
+    });
+    const retrying = diffWorkflowRuns({
+      previous: running.next,
+      snapshot: snapshot([
+        workflowRun({ status: "paused", resumesAt: "2026-09-04T12:05:00.000Z" }),
+      ]),
+      baseline: false,
+    });
+    assert.lengthOf(retrying.messages, 0);
+  });
+
   it("reports a stopped run as failed and a cancelled run as cancelled", () => {
     const base = diffWorkflowRuns({
       previous: new Map(),
