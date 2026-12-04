@@ -1,11 +1,12 @@
 import { expect, it } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { BotRunReportError } from "@t3tools/contracts";
+import { BotRunReportError, shouldNotifyForRunReport } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 import type * as Scope from "effect/Scope";
 
@@ -150,6 +151,31 @@ it.effect("stamps notifiedAt once for outcomes worth a notification", () =>
       expect(result.report.notifiedAt).not.toBeNull();
     }),
   ),
+);
+
+it.effect(
+  "the notification event passes the consumer gate while the stored report is stamped",
+  () =>
+    withService(
+      true,
+      Effect.gen(function* () {
+        const service = yield* RunReportService.RunReportService;
+        const sub = yield* PubSub.subscribe(service.notifications);
+        const result = yield* service.publish(publishInput);
+        const eventOption = yield* Stream.fromSubscription(sub).pipe(Stream.runHead);
+        expect(eventOption._tag).toBe("Some");
+        if (eventOption._tag !== "Some") return;
+        const event = eventOption.value;
+        // Consumers gate on notifiedAt being null: a pre-stamped event is always
+        // rejected, which kept every report from ever reaching Telegram.
+        expect(event.notifiedAt).toBeNull();
+        expect(shouldNotifyForRunReport(event)).toBe(true);
+        // The stored copy still records the emission, once, after enqueueing.
+        expect(result.report.notifiedAt).not.toBeNull();
+        const listed = yield* service.list({});
+        expect(listed.reports[0]?.notifiedAt).not.toBeNull();
+      }),
+    ),
 );
 
 it.effect("dedupes on publish: one report, one notification", () =>

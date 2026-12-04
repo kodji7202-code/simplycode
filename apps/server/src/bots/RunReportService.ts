@@ -107,9 +107,9 @@ export const layer = Layer.effect(
         ...input,
         evidence: input.evidence ?? [],
         id,
-        // Stamped when the report is queued for notification, before delivery, so a
-        // restart never sends the same report twice.
-        notifiedAt: notify ? now : null,
+        // Stamped after the notification is enqueued below, never before: consumers
+        // gate on notifiedAt being null, so a pre-stamped event can never be delivered.
+        notifiedAt: null,
         createdAt: now,
         updatedAt: now,
       }).pipe(Effect.mapError((cause) => reportError("Report payload is invalid.", cause)));
@@ -131,6 +131,13 @@ export const layer = Layer.effect(
 
       if (notify) {
         yield* PubSub.publish(notifications, report);
+        const stamped = { ...report, notifiedAt: now };
+        yield* store
+          .write(stamped)
+          .pipe(
+            Effect.mapError((cause) => reportError("Could not persist the run report.", cause)),
+          );
+        return { report: stamped, deduped: false } satisfies BotRunReportPublishResult;
       }
       return { report, deduped: false } satisfies BotRunReportPublishResult;
     });
