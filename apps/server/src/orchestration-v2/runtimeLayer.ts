@@ -448,6 +448,8 @@ const layerBotServiceProvided = BotService.layer.pipe(
       layerOrchestratorProvided,
       // runNow arms deadlines and releases budget slots through this service.
       layerThreadManagementProvided,
+      // runNow follows its launches to a terminal status and reports them.
+      layerRunReportServiceProvided,
       ProjectStore.layer,
     ),
   ),
