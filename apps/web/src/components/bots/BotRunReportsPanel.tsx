@@ -1,4 +1,9 @@
-import type { BotRunReport, BotRunReportOutcome, EnvironmentId } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  type BotRunReport,
+  type BotRunReportOutcome,
+  type EnvironmentId,
+} from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import { RotateCcwIcon } from "lucide-react";
@@ -6,6 +11,7 @@ import { RotateCcwIcon } from "lucide-react";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
@@ -164,10 +170,10 @@ function ReportRow({
 
 export function BotRunReportsPanel({
   environmentId,
-  canOperate = true,
+  canOperate,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly canOperate?: boolean;
+  readonly canOperate: boolean;
 }) {
   const messages = useMessages();
   const gt = useGT();
@@ -211,6 +217,7 @@ export function BotRunReportsGate({ environmentId }: { readonly environmentId: E
     environmentId,
     (settings) => settings.botRunReportsEnabled,
   );
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   if (!enabled) return null;
-  return <BotRunReportsPanel environmentId={environmentId} />;
+  return <BotRunReportsPanel environmentId={environmentId} canOperate={canOperate} />;
 }

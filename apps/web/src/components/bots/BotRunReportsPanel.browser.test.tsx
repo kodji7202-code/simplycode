@@ -7,6 +7,7 @@ import { render } from "../../../test/render";
 const harness = vi.hoisted(() => ({
   resumeCalls: [] as Array<{ environmentId: string; input: { reportId: string } }>,
   queryData: { reports: [] as Array<unknown> },
+  canOperate: true,
 }));
 
 vi.mock("../../state/query", async (importOriginal) => ({
@@ -19,8 +20,16 @@ vi.mock("../../state/use-atom-command", () => ({
     return Promise.resolve({});
   },
 }));
+vi.mock("../../state/session", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../state/session")>()),
+  useEnvironmentScope: () => harness.canOperate,
+}));
+vi.mock("../../hooks/useSettings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../hooks/useSettings")>()),
+  useEnvironmentSettings: () => true,
+}));
 
-import { BotRunReportsPanel } from "./BotRunReportsPanel";
+import { BotRunReportsGate, BotRunReportsPanel } from "./BotRunReportsPanel";
 
 const report = (overrides: Partial<BotRunReport>): BotRunReport =>
   ({
@@ -46,7 +55,9 @@ describe("BotRunReportsPanel", () => {
       report({ id: "r3", outcome: "needs_you", title: "Waiting run" }),
       report({ id: "r4", outcome: "failed", title: "Failed run" }),
     ];
-    await using screen = await render(<BotRunReportsPanel environmentId={"env-1" as never} />);
+    await using screen = await render(
+      <BotRunReportsPanel environmentId={"env-1" as never} canOperate={true} />,
+    );
     await vi.waitFor(() => {
       expect(screen.container.textContent).toContain("Delivered run");
     });
@@ -69,7 +80,9 @@ describe("BotRunReportsPanel", () => {
         ],
       }),
     ];
-    await using screen = await render(<BotRunReportsPanel environmentId={"env-1" as never} />);
+    await using screen = await render(
+      <BotRunReportsPanel environmentId={"env-1" as never} canOperate={true} />,
+    );
     await vi.waitFor(() => {
       expect(screen.container.textContent).toContain("The thread");
     });
@@ -92,7 +105,9 @@ describe("BotRunReportsPanel", () => {
         resumeTarget: { kind: "workflow_paused", runId: "run-9" },
       }),
     ];
-    await using screen = await render(<BotRunReportsPanel environmentId={"env-1" as never} />);
+    await using screen = await render(
+      <BotRunReportsPanel environmentId={"env-1" as never} canOperate={true} />,
+    );
     await vi.waitFor(() => {
       expect(screen.container.textContent).toContain("Resume run");
     });
@@ -107,9 +122,36 @@ describe("BotRunReportsPanel", () => {
     expect(harness.resumeCalls[0]?.input.reportId).toBe("report-resume");
   });
 
+  it("disables the resume action through the gate without the operate permission", async () => {
+    harness.resumeCalls.length = 0;
+    harness.canOperate = false;
+    harness.queryData.reports = [
+      report({
+        id: "report-readonly",
+        outcome: "needs_you",
+        resumeTarget: { kind: "workflow_paused", runId: "run-9" },
+      }),
+    ];
+    await using screen = await render(<BotRunReportsGate environmentId={"env-1" as never} />);
+    await vi.waitFor(() => {
+      expect(screen.container.textContent).toContain("Resume run");
+    });
+    const button = [...screen.container.querySelectorAll("button")].find((candidate) =>
+      candidate.textContent?.includes("Resume run"),
+    );
+    expect(button).toBeDefined();
+    expect(button!.disabled).toBe(true);
+    // A disabled button never dispatches click, so no resume call can follow.
+    button!.click();
+    expect(harness.resumeCalls).toHaveLength(0);
+    harness.canOperate = true;
+  });
+
   it("shows the empty state when there are no reports", async () => {
     harness.queryData.reports = [];
-    await using screen = await render(<BotRunReportsPanel environmentId={"env-1" as never} />);
+    await using screen = await render(
+      <BotRunReportsPanel environmentId={"env-1" as never} canOperate={true} />,
+    );
     await vi.waitFor(() => {
       expect(screen.container.textContent).toContain("No run reports yet");
     });
