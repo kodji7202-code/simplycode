@@ -386,3 +386,28 @@ it.effect("admission reads the authoritative ledger on disk, not a stale cache s
     }),
   ),
 );
+
+it.effect("a ledger carrying another bot's id is refused, not absorbed", () =>
+  withService((service, baseDir) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      // A mismatched ledger: the file name says night-watch, the content
+      // another bot. Absorbing it would write the next accounting under the
+      // foreign id, overwriting that bot's ledger and leaving this run uncounted.
+      yield* fs.makeDirectory(`${baseDir}/unattended-budgets`, { recursive: true });
+      yield* fs.writeFileString(
+        `${baseDir}/unattended-budgets/night-watch.json`,
+        JSON.stringify({ id: "other-bot", runTimestampsMs: [], activeRuns: [] }),
+      );
+      const result = yield* service
+        .checkBudget({
+          botId: BOT,
+          profile: profile(),
+          nowMs: NOW,
+          providerReportsCost: false,
+        })
+        .pipe(Effect.result);
+      expect(result._tag).toBe("Failure");
+    }),
+  ),
+);

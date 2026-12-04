@@ -140,11 +140,21 @@ export const layer = Layer.effect(
         }
         return yield* corruptLedgerError(botId, String(raw.failure.reason), raw.failure);
       }
-      return yield* decodeEntryJson(raw.success).pipe(
+      const decoded = yield* decodeEntryJson(raw.success).pipe(
         Effect.mapError((error) =>
           corruptLedgerError(botId, `${botId}.json is not a valid budget ledger: ${String(error)}`),
         ),
       );
+      // The writer names the file after the record's embedded id, so a ledger
+      // naming another bot would overwrite that bot's accounting on write and
+      // leave this run uncounted — the same mismatch the collection reader rejects.
+      if (decoded.id !== botId) {
+        return yield* corruptLedgerError(
+          botId,
+          `${botId}.json carries the id of another bot (${decoded.id}).`,
+        );
+      }
+      return decoded;
     });
 
     /** Slots whose age passed the run's own duration budget are crash leftovers. */
