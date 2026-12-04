@@ -225,10 +225,13 @@ export interface TelegramDeliverContext {
 /**
  * The telegram text for a run report, or null when the report must stay
  * quiet: nothing-new reports never notify, and an already-notified report
- * never sends twice.
+ * never sends twice. Workflow-sourced reports stay quiet here: the workflow
+ * snapshot channel owns those alerts and its user preference.
  */
 export const telegramNotificationForRunReport = (report: BotRunReport): string | null =>
-  shouldNotifyForRunReport(report) ? formatRunReportNotification(report) : null;
+  report.sourceKind !== "workflow" && shouldNotifyForRunReport(report)
+    ? formatRunReportNotification(report)
+    : null;
 
 export const make = Effect.gen(function* () {
   const api = yield* TelegramBotApi;

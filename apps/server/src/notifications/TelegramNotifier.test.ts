@@ -909,6 +909,12 @@ describe("telegramNotificationForRunReport", () => {
     );
   });
 
+  it("returns null for workflow-sourced reports, which the workflow channel owns", () => {
+    for (const outcome of ["delivered", "needs_you", "failed"] as const) {
+      assert.isNull(telegramNotificationForRunReport(report({ sourceKind: "workflow", outcome })));
+    }
+  });
+
   it("formats delivered, needs_you and failed reports with outcome and evidence", () => {
     for (const outcome of ["delivered", "needs_you", "failed"] as const) {
       const text = telegramNotificationForRunReport(report({ outcome }));
