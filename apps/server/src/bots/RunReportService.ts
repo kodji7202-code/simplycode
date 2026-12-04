@@ -101,6 +101,34 @@ export const layer = Layer.effect(
         .pipe(Effect.mapError((cause) => reportError("Could not read run reports.", cause)));
       const duplicate = existing.find((report) => report.dedupeKey === input.dedupeKey);
       if (duplicate !== undefined) {
+        // A question report saved before the watcher carried choices (or by an
+        // older server) has no answer buttons forever unless the still-open
+        // question fills them in. Only missing choices are merged: the id,
+        // timestamps and notification stamp all stay exactly as saved.
+        const target = duplicate.resumeTarget;
+        const incoming = input.resumeTarget;
+        if (
+          target?.kind === "workflow_question" &&
+          incoming?.kind === "workflow_question" &&
+          (target.choices === undefined || target.choices.length === 0) &&
+          incoming.choices !== undefined &&
+          incoming.choices.length > 0
+        ) {
+          const merged = {
+            ...duplicate,
+            resumeTarget: { ...target, choices: incoming.choices },
+          };
+          yield* store
+            .write(merged)
+            .pipe(
+              Effect.mapError((cause) => reportError("Could not persist the run report.", cause)),
+            );
+          yield* Ref.update(observed, (seen) => {
+            if (!seen.has(input.dedupeKey)) return seen;
+            return new Map(seen).set(input.dedupeKey, merged);
+          });
+          return { report: merged, deduped: true } satisfies BotRunReportPublishResult;
+        }
         return { report: duplicate, deduped: true } satisfies BotRunReportPublishResult;
       }
       const alreadyObserved = (yield* Ref.get(observed)).get(input.dedupeKey);

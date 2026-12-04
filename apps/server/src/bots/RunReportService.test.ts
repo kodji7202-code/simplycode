@@ -388,6 +388,53 @@ it.effect("preserves declared choice literals verbatim, padding and all", () =>
   ),
 );
 
+it.effect("fills missing choices on a saved question report without touching its identity", () =>
+  withService(
+    true,
+    Effect.gen(function* () {
+      const service = yield* RunReportService.RunReportService;
+      const targetWithout = {
+        kind: "workflow_question" as const,
+        runId: "run-1",
+        questionName: "q1",
+      };
+      const saved = yield* service.publish({
+        ...publishInput,
+        dedupeKey: "key:reconcile",
+        outcome: "needs_you" as const,
+        resumeTarget: targetWithout,
+      });
+      const republished = yield* service.publish({
+        ...publishInput,
+        dedupeKey: "key:reconcile",
+        outcome: "needs_you" as const,
+        resumeTarget: { ...targetWithout, choices: ["ship", "hold"] },
+      });
+      expect(republished.deduped).toBe(true);
+      expect(republished.report.id).toBe(saved.report.id);
+      expect(republished.report.createdAt).toBe(saved.report.createdAt);
+      expect(republished.report.notifiedAt).toBe(saved.report.notifiedAt);
+      expect(
+        republished.report.resumeTarget?.kind === "workflow_question"
+          ? republished.report.resumeTarget.choices
+          : undefined,
+      ).toEqual(["ship", "hold"]);
+      // Existing choices are never overwritten by a later publish.
+      const conflicting = yield* service.publish({
+        ...publishInput,
+        dedupeKey: "key:reconcile",
+        outcome: "needs_you" as const,
+        resumeTarget: { ...targetWithout, choices: ["other"] },
+      });
+      expect(
+        conflicting.report.resumeTarget?.kind === "workflow_question"
+          ? conflicting.report.resumeTarget.choices
+          : undefined,
+      ).toEqual(["ship", "hold"]);
+    }),
+  ),
+);
+
 it.effect("refuses to answer a workflow question without a choice", () =>
   withService(
     true,
