@@ -362,6 +362,32 @@ it.effect("resumes the exact workflow run the report points at", () =>
   }),
 );
 
+it.effect("preserves declared choice literals verbatim, padding and all", () =>
+  withService(
+    true,
+    Effect.gen(function* () {
+      const service = yield* RunReportService.RunReportService;
+      const published = yield* service.publish({
+        ...publishInput,
+        dedupeKey: "key:padded",
+        outcome: "needs_you" as const,
+        resumeTarget: {
+          kind: "workflow_question" as const,
+          runId: "run-1",
+          questionName: "q1",
+          choices: ["Proceed ", "", "Hold"],
+        },
+      });
+      // ask() validates exact literals, so the report must carry them untrimmed.
+      expect(
+        published.report.resumeTarget?.kind === "workflow_question"
+          ? published.report.resumeTarget.choices
+          : undefined,
+      ).toEqual(["Proceed ", "", "Hold"]);
+    }),
+  ),
+);
+
 it.effect("refuses to answer a workflow question without a choice", () =>
   withService(
     true,

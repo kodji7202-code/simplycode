@@ -175,7 +175,9 @@ export const layer = Layer.effect(
       }
       switch (target.kind) {
         case "workflow_question": {
-          if (input.choice === undefined || input.choice === "") {
+          // Only a missing choice is rejected here: an empty string can be a
+          // legitimately declared literal, and the workflow validates membership.
+          if (input.choice === undefined) {
             return yield* reportError("Answering a workflow question needs a choice.");
           }
           // ask() validates a { choice, reason? } object; a bare string is always rejected.
