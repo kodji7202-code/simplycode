@@ -19,6 +19,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -333,6 +334,7 @@ it.effect("publishes a report when a manual bot run finishes", () =>
       waitForThread: () => Effect.succeed({ run: terminalRun } as never),
     });
     const reportsMock = Layer.mock(RunReportService.RunReportService)({
+      notifications: (yield* PubSub.unbounded<never>()) as never,
       publish: (input) =>
         Effect.as(Deferred.complete(published, Effect.succeed(input as Record<string, unknown>)), {
           report: {},
@@ -349,7 +351,7 @@ it.effect("publishes a report when a manual bot run finishes", () =>
         const result = yield* service.runNow({
           id: "night-watch" as never,
           prompt: "Check it.",
-          commandId: "cmd-report",
+          commandId: "cmd-report" as never,
         });
         const input = yield* Deferred.await(published);
         expect(input.sourceKind).toBe("bot");
