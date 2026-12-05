@@ -168,8 +168,11 @@ const WORKFLOW_STATUS_WORD = {
   cancelled: "cancelled",
 } as const;
 
+// resumesAt is part of the identity: a pause that retries automatically and
+// one waiting for a manual resume are different states even when the error
+// detail repeats, or exhausting the retries never alerts.
 const workflowIdentity = (run: WorkflowRun, questionNames: string): string =>
-  `${run.status}|${run.detail ?? ""}|${questionNames}`;
+  `${run.status}|${run.detail ?? ""}|${run.resumesAt ?? ""}|${questionNames}`;
 
 /**
  * Runs that changed since the previous snapshot, with the message each earns.
@@ -200,6 +203,8 @@ export function diffWorkflowRuns(input: {
     let headline: string | null = null;
     if (word !== undefined) {
       headline = `Pipeline "${run.title}": ${word}`;
+    } else if (run.status === "paused" && run.resumesAt === null) {
+      headline = `Pipeline "${run.title}": paused, needs a manual resume`;
     } else if (run.status === "waiting" && questions.length > 0) {
       headline = `Pipeline "${run.title}": needs a decision`;
     }
@@ -224,11 +229,16 @@ export interface TelegramDeliverContext {
 
 /**
  * The telegram text for a run report, or null when the report must stay
- * quiet: nothing-new reports never notify, and an already-notified report
- * never sends twice.
+ * quiet. Workflow- and bot-sourced reports stay quiet here: the workflow
+ * snapshot channel and the thread notifier own those alerts under the
+ * user's own preferences, and reporting here would duplicate the message.
  */
 export const telegramNotificationForRunReport = (report: BotRunReport): string | null =>
-  shouldNotifyForRunReport(report) ? formatRunReportNotification(report) : null;
+  report.sourceKind !== "workflow" &&
+  report.sourceKind !== "bot" &&
+  shouldNotifyForRunReport(report)
+    ? formatRunReportNotification(report)
+    : null;
 
 export const make = Effect.gen(function* () {
   const api = yield* TelegramBotApi;

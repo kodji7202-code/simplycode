@@ -32,6 +32,8 @@ export const BotRunReportResumeTarget = Schema.Union([
     kind: Schema.Literal("workflow_question"),
     runId: TrimmedNonEmptyString,
     questionName: TrimmedNonEmptyString,
+    /** The answers `ask` accepts, so a client can offer them instead of guessing. */
+    choices: Schema.optionalKey(Schema.Array(Schema.String)),
   }),
   Schema.Struct({
     kind: Schema.Literal("workflow_paused"),

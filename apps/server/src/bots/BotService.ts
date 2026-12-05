@@ -30,6 +30,7 @@ import {
   unattendedRuntimeCeiling,
   UNTRUSTED_INPUT_THREAD_TAG,
   validateUnattendedBotApprovalMode,
+  classifyRunOutcomeFromOutput,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -52,6 +53,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { UnattendedBudgetService } from "./UnattendedBudgetService.ts";
 import { armUnattendedDeadline } from "./unattendedDeadline.ts";
+import * as RunReportService from "./RunReportService.ts";
 
 function botError(message: string, input?: { botId?: BotId; cause?: unknown }) {
   return new BotError({
@@ -344,6 +346,9 @@ export const layer = Layer.effect(
     const projectStore = yield* ProjectStore.ProjectStoreV2;
     const serviceScope = yield* Effect.scope;
     const budgetOption = yield* Effect.serviceOption(UnattendedBudgetService);
+    // Optional so bot tests without a report service stay unchanged: manual
+    // runs simply skip their report when nothing is wired to receive it.
+    const reportOption = yield* Effect.serviceOption(RunReportService.RunReportService);
     // Required, same as in the hook: optional meant the slot was acquired but
     // the deadline never armed and the slot never released in production.
     const threadManagement = yield* ThreadManagementService.ThreadManagementService;
@@ -634,6 +639,70 @@ export const layer = Layer.effect(
             Effect.forkIn(serviceScope),
           );
         }
+        // Manual runs bypass the scheduler, so nothing else ever reports their
+        // outcome. Follow this run to its terminal status and publish once;
+        // the message id is unique per launch, which makes the dedupe exact.
+        const observeOutcome = Effect.gen(function* () {
+          if (Option.isNone(reportOption)) return;
+          const thread = { projectId: bot.projectId, threadId: launched.threadId };
+          const records = yield* threadManagement
+            .getProjectThreadRecords(thread, ["runs"])
+            .pipe(Effect.result);
+          if (records._tag === "Failure") return;
+          const dispatched = records.success.runs.find(
+            (candidate) => candidate.userMessageId === messageId,
+          );
+          if (dispatched === undefined) return;
+          // Same patience as a scheduled occurrence: a slow agent is still reported.
+          const waited = yield* threadManagement
+            .waitForThread({ ...thread, runId: dispatched.id, timeoutMs: 24 * 60 * 60 * 1_000 })
+            .pipe(Effect.result);
+          if (waited._tag === "Failure") return;
+          const terminal = waited.success.run;
+          if (terminal === null || !ThreadManagementService.isTerminalRunStatus(terminal.status)) {
+            return;
+          }
+          let outcome: "delivered" | "nothing_new" | "needs_you" | "failed" = "failed";
+          let summary = `${bot.name} did not finish its run.`;
+          if (terminal.status === "completed") {
+            const { turnItems: assistantItems = [] } = yield* threadManagement
+              .getProjectThreadRecords(thread, ["turnItems"], {
+                turnItemRunId: terminal.id,
+                turnItemTypes: ["assistant_message"],
+              })
+              .pipe(Effect.orElseSucceed(() => ({ turnItems: [] })));
+            const finalText =
+              [...assistantItems]
+                .reverse()
+                .map((item) => ("text" in item ? (item.text ?? "") : ""))
+                .find((text) => text.trim() !== "") ?? "";
+            outcome = classifyRunOutcomeFromOutput({ text: finalText });
+            summary =
+              finalText.trim().slice(0, 300) || `${bot.name} finished without a text response.`;
+          }
+          yield* reportOption.value
+            .publish({
+              dedupeKey: `bot:${input.id}:${messageId}`,
+              sourceKind: "bot",
+              sourceId: input.id,
+              title: bot.name,
+              outcome,
+              summary,
+              botId: input.id,
+              projectId: bot.projectId,
+              threadId: launched.threadId,
+              evidence: [
+                { label: bot.name, kind: "thread" as const, reference: launched.threadId },
+              ],
+            })
+            .pipe(Effect.ignore);
+        });
+        yield* observeOutcome.pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Bot run-now report watcher failed", cause),
+          ),
+          Effect.forkIn(serviceScope),
+        );
         return { threadId: launched.threadId };
       },
     );

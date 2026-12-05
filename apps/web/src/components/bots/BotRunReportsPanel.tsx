@@ -1,4 +1,9 @@
-import type { BotRunReport, BotRunReportOutcome, EnvironmentId } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  type BotRunReport,
+  type BotRunReportOutcome,
+  type EnvironmentId,
+} from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
 import { RotateCcwIcon } from "lucide-react";
@@ -6,6 +11,7 @@ import { RotateCcwIcon } from "lucide-react";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
+import { useEnvironmentScope } from "../../state/session";
 import { formatRelativeTimeLabel } from "../../timestampFormat";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
@@ -143,6 +149,39 @@ function ReportRow({
                 <T>Open thread</T>
               </Button>
             </Link>
+          ) : report.resumeTarget?.kind === "workflow_question" ? (
+            // ask() only accepts one of its declared choices, so each gets its
+            // own button; without them any answer is rejected by the workflow.
+            // Blank literals submit verbatim but get a visible label, numbered
+            // when several blanks need telling apart.
+            (() => {
+              const choices = report.resumeTarget.choices ?? [];
+              const blankCount = choices.filter((candidate) => candidate.trim() === "").length;
+              let blankSeen = 0;
+              return choices.map((choice, choiceIndex) => {
+                const blank = choice.trim() === "";
+                if (blank) blankSeen += 1;
+                const label = blank
+                  ? blankCount > 1
+                    ? `${gt("Blank answer")} ${blankSeen}`
+                    : gt("Blank answer")
+                  : choice;
+                return (
+                  <Button
+                    // oxlint-disable-next-line react/no-array-index-key -- declared choices never reorder and the buttons hold no state
+                    key={`${choiceIndex}:${choice}`}
+                    size="sm"
+                    variant="outline"
+                    disabled={!canOperate}
+                    onClick={() => {
+                      void resume({ environmentId, input: { reportId: report.id, choice } });
+                    }}
+                  >
+                    {label}
+                  </Button>
+                );
+              });
+            })()
           ) : (
             <Button
               size="sm"
@@ -164,10 +203,10 @@ function ReportRow({
 
 export function BotRunReportsPanel({
   environmentId,
-  canOperate = true,
+  canOperate,
 }: {
   readonly environmentId: EnvironmentId;
-  readonly canOperate?: boolean;
+  readonly canOperate: boolean;
 }) {
   const messages = useMessages();
   const gt = useGT();
@@ -211,6 +250,7 @@ export function BotRunReportsGate({ environmentId }: { readonly environmentId: E
     environmentId,
     (settings) => settings.botRunReportsEnabled,
   );
+  const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   if (!enabled) return null;
-  return <BotRunReportsPanel environmentId={environmentId} />;
+  return <BotRunReportsPanel environmentId={environmentId} canOperate={canOperate} />;
 }

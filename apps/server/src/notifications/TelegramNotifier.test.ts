@@ -346,6 +346,80 @@ describe("diffWorkflowRuns", () => {
     assert.lengthOf(repeat.messages, 0);
   });
 
+  it("alerts once when a run pauses for a manual resume, never at baseline", () => {
+    const base = diffWorkflowRuns({
+      previous: new Map(),
+      snapshot: snapshot([workflowRun({ status: "paused" })]),
+      baseline: true,
+    });
+    assert.lengthOf(base.messages, 0);
+
+    const running = diffWorkflowRuns({
+      previous: new Map(),
+      snapshot: snapshot([workflowRun({ status: "running" })]),
+      baseline: false,
+    });
+    const paused = diffWorkflowRuns({
+      previous: running.next,
+      snapshot: snapshot([workflowRun({ status: "paused" })]),
+      baseline: false,
+    });
+    assert.lengthOf(paused.messages, 1);
+    assert.include(paused.messages[0]!, 'Pipeline "Deploy": paused, needs a manual resume');
+    const repeat = diffWorkflowRuns({
+      previous: paused.next,
+      snapshot: snapshot([workflowRun({ status: "paused" })]),
+      baseline: false,
+    });
+    assert.lengthOf(repeat.messages, 0);
+  });
+
+  it("stays quiet for a pause with an automatic retry scheduled", () => {
+    const running = diffWorkflowRuns({
+      previous: new Map(),
+      snapshot: snapshot([workflowRun({ status: "running" })]),
+      baseline: false,
+    });
+    const retrying = diffWorkflowRuns({
+      previous: running.next,
+      snapshot: snapshot([
+        workflowRun({ status: "paused", resumesAt: "2026-09-04T12:05:00.000Z" }),
+      ]),
+      baseline: false,
+    });
+    assert.lengthOf(retrying.messages, 0);
+  });
+
+  it("alerts when the retries are exhausted even if the error detail repeats", () => {
+    const running = diffWorkflowRuns({
+      previous: new Map(),
+      snapshot: snapshot([workflowRun({ status: "running" })]),
+      baseline: false,
+    });
+    const autoRetry = diffWorkflowRuns({
+      previous: running.next,
+      snapshot: snapshot([
+        workflowRun({
+          status: "paused",
+          detail: "step timed out",
+          resumesAt: "2026-09-04T12:05:00.000Z",
+        }),
+      ]),
+      baseline: false,
+    });
+    assert.lengthOf(autoRetry.messages, 0);
+    // The last automatic retry fails the same way: nothing but resumesAt changes.
+    const exhausted = diffWorkflowRuns({
+      previous: autoRetry.next,
+      snapshot: snapshot([
+        workflowRun({ status: "paused", detail: "step timed out", resumesAt: null }),
+      ]),
+      baseline: false,
+    });
+    assert.lengthOf(exhausted.messages, 1);
+    assert.include(exhausted.messages[0]!, "paused, needs a manual resume");
+  });
+
   it("reports a stopped run as failed and a cancelled run as cancelled", () => {
     const base = diffWorkflowRuns({
       previous: new Map(),
@@ -907,6 +981,18 @@ describe("telegramNotificationForRunReport", () => {
     assert.isNull(
       telegramNotificationForRunReport(report({ notifiedAt: "2026-01-01T00:00:00.000Z" })),
     );
+  });
+
+  it("returns null for workflow-sourced reports, which the workflow channel owns", () => {
+    for (const outcome of ["delivered", "needs_you", "failed"] as const) {
+      assert.isNull(telegramNotificationForRunReport(report({ sourceKind: "workflow", outcome })));
+    }
+  });
+
+  it("returns null for bot-sourced reports, which the thread notifier already covers", () => {
+    for (const outcome of ["delivered", "needs_you", "failed"] as const) {
+      assert.isNull(telegramNotificationForRunReport(report({ sourceKind: "bot", outcome })));
+    }
   });
 
   it("formats delivered, needs_you and failed reports with outcome and evidence", () => {

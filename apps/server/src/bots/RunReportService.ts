@@ -17,6 +17,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
@@ -79,6 +80,11 @@ export const layer = Layer.effect(
       decodeId: (value) => (value.length > 0 ? value : undefined),
     });
     const notifications = yield* PubSub.unbounded<BotRunReport>();
+    // Checkpoint independent of the retained files: eviction must not make a
+    // transition look unreported, or every snapshot recreates old reports and
+    // crowds out newer ones. In-memory only — after a restart a republished
+    // transition self-evicts through its transition-time createdAt.
+    const observed = yield* Ref.make<ReadonlyMap<string, BotRunReport>>(new Map());
 
     const isEnabled = Effect.map(settings.getSettings, (s) => s.botRunReportsEnabled).pipe(
       Effect.catchTags({ ServerSettingsError: () => Effect.succeed(false) }),
@@ -95,7 +101,39 @@ export const layer = Layer.effect(
         .pipe(Effect.mapError((cause) => reportError("Could not read run reports.", cause)));
       const duplicate = existing.find((report) => report.dedupeKey === input.dedupeKey);
       if (duplicate !== undefined) {
+        // A question report saved before the watcher carried choices (or by an
+        // older server) has no answer buttons forever unless the still-open
+        // question fills them in. Only missing choices are merged: the id,
+        // timestamps and notification stamp all stay exactly as saved.
+        const target = duplicate.resumeTarget;
+        const incoming = input.resumeTarget;
+        if (
+          target?.kind === "workflow_question" &&
+          incoming?.kind === "workflow_question" &&
+          (target.choices === undefined || target.choices.length === 0) &&
+          incoming.choices !== undefined &&
+          incoming.choices.length > 0
+        ) {
+          const merged = {
+            ...duplicate,
+            resumeTarget: { ...target, choices: incoming.choices },
+          };
+          yield* store
+            .write(merged)
+            .pipe(
+              Effect.mapError((cause) => reportError("Could not persist the run report.", cause)),
+            );
+          yield* Ref.update(observed, (seen) => {
+            if (!seen.has(input.dedupeKey)) return seen;
+            return new Map(seen).set(input.dedupeKey, merged);
+          });
+          return { report: merged, deduped: true } satisfies BotRunReportPublishResult;
+        }
         return { report: duplicate, deduped: true } satisfies BotRunReportPublishResult;
+      }
+      const alreadyObserved = (yield* Ref.get(observed)).get(input.dedupeKey);
+      if (alreadyObserved !== undefined) {
+        return { report: alreadyObserved, deduped: true } satisfies BotRunReportPublishResult;
       }
 
       const now = DateTime.formatIso(yield* DateTime.now);
@@ -103,34 +141,51 @@ export const layer = Layer.effect(
       const id = yield* store
         .allocateId(input.title)
         .pipe(Effect.mapError((cause) => reportError("Could not allocate a report id.", cause)));
+      const { occurredAt, ...reportFields } = input;
       const report = yield* decodeReport({
-        ...input,
+        ...reportFields,
         evidence: input.evidence ?? [],
         id,
-        // Stamped when the report is queued for notification, before delivery, so a
-        // restart never sends the same report twice.
-        notifiedAt: notify ? now : null,
-        createdAt: now,
+        // Stamped after the notification is enqueued below, never before: consumers
+        // gate on notifiedAt being null, so a pre-stamped event can never be delivered.
+        notifiedAt: null,
+        // Transition time when the caller knows it: a republished old transition
+        // sorts as the oldest report instead of jumping ahead of newer ones.
+        createdAt: occurredAt ?? now,
         updatedAt: now,
       }).pipe(Effect.mapError((cause) => reportError("Report payload is invalid.", cause)));
 
       yield* store
         .write(report)
         .pipe(Effect.mapError((cause) => reportError("Could not persist the run report.", cause)));
+      // Recorded only after the write lands: a failed write must not skip the
+      // transition forever, or one disk error loses the report until restart.
+      yield* Ref.update(observed, (seen) => new Map(seen).set(input.dedupeKey, report));
 
       // Bounded retention: drop the oldest beyond the latest RETENTION reports.
       const all = yield* store
         .items()
         .pipe(Effect.mapError((cause) => reportError("Could not read run reports.", cause)));
+      let evicted = false;
       if (all.length > RETENTION) {
         const ordered = [...all].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
         for (const stale of ordered.slice(RETENTION)) {
+          if (stale.id === report.id) evicted = true;
           yield* store.remove(stale.id).pipe(Effect.ignore);
         }
       }
 
-      if (notify) {
+      // A backfilled transition pruned above must not notify or be stamped:
+      // the stamp write would recreate the file retention just removed.
+      if (notify && !evicted) {
         yield* PubSub.publish(notifications, report);
+        const stamped = { ...report, notifiedAt: now };
+        yield* store
+          .write(stamped)
+          .pipe(
+            Effect.mapError((cause) => reportError("Could not persist the run report.", cause)),
+          );
+        return { report: stamped, deduped: false } satisfies BotRunReportPublishResult;
       }
       return { report, deduped: false } satisfies BotRunReportPublishResult;
     });
@@ -148,10 +203,16 @@ export const layer = Layer.effect(
       }
       switch (target.kind) {
         case "workflow_question": {
-          const answerValue =
-            input.reason !== undefined
-              ? { choice: input.choice ?? "", reason: input.reason }
-              : (input.choice ?? "");
+          // Only a missing choice is rejected here: an empty string can be a
+          // legitimately declared literal, and the workflow validates membership.
+          if (input.choice === undefined) {
+            return yield* reportError("Answering a workflow question needs a choice.");
+          }
+          // ask() validates a { choice, reason? } object; a bare string is always rejected.
+          const answerValue = {
+            choice: input.choice,
+            ...(input.reason !== undefined ? { reason: input.reason } : {}),
+          };
           yield* workflows
             .answer(target.runId, target.questionName, answerValue)
             .pipe(
@@ -194,6 +255,15 @@ export const layer = Layer.effect(
               typeof (question.request as { readonly title?: unknown }).title === "string"
                 ? ((question.request as { readonly title: string }).title as string)
                 : question.name;
+            const questionChoices =
+              typeof question.request === "object" &&
+              question.request !== null &&
+              "choices" in question.request &&
+              Array.isArray((question.request as { readonly choices?: unknown }).choices)
+                ? (question.request as { readonly choices: ReadonlyArray<unknown> }).choices.filter(
+                    (choice): choice is string => typeof choice === "string",
+                  )
+                : [];
             yield* publish({
               dedupeKey: `workflow:${run.runId}:question:${question.name}`,
               sourceKind: "workflow",
@@ -202,10 +272,12 @@ export const layer = Layer.effect(
               outcome: "needs_you",
               summary: questionTitle,
               workflowRunId: run.runId,
+              occurredAt: question.askedAt,
               resumeTarget: {
                 kind: "workflow_question" as const,
                 runId: run.runId,
                 questionName: question.name,
+                choices: questionChoices,
               },
               evidence: [
                 {
@@ -246,6 +318,7 @@ export const layer = Layer.effect(
             outcome,
             summary: run.detail ?? run.title,
             workflowRunId: run.runId,
+            occurredAt: run.endedAt ?? run.updatedAt,
             evidence: [
               {
                 label: run.title,
@@ -258,6 +331,40 @@ export const layer = Layer.effect(
               ? { resumeTarget: { kind: "workflow_paused" as const, runId: run.runId } }
               : {}),
           }).pipe(Effect.ignore);
+        }
+        // Questions answered anywhere vanish from the next snapshot, and
+        // answering a closed question is a silent no-op. Retire the buttons
+        // by clearing the choices: none render, and the merge path refills
+        // them if the same question ever reopens.
+        const openQuestionKeys = new Set(
+          snapshot.questions.map((question) => `${question.runId}:${question.name}`),
+        );
+        const reports = yield* store.items().pipe(Effect.orElseSucceed(() => []));
+        for (const report of reports) {
+          const target = report.resumeTarget;
+          if (target?.kind !== "workflow_question") continue;
+          if ((target.choices ?? []).length === 0) continue;
+          if (openQuestionKeys.has(`${target.runId}:${target.questionName}`)) continue;
+          // Mutate under the store lock rather than writing the snapshot back:
+          // a report evicted by retention since this sweep read the list must
+          // stay evicted, and one republished since merges against its current
+          // record instead of the stale copy.
+          const written = yield* store
+            .update(report.id, (current) => {
+              const currentTarget = current.resumeTarget;
+              if (currentTarget?.kind !== "workflow_question") return undefined;
+              return { ...current, resumeTarget: { ...currentTarget, choices: [] } };
+            })
+            .pipe(Effect.orElseSucceed(() => false));
+          if (written) {
+            yield* Ref.update(observed, (seen) => {
+              if (!seen.has(report.dedupeKey)) return seen;
+              return new Map(seen).set(report.dedupeKey, {
+                ...report,
+                resumeTarget: { ...target, choices: [] },
+              });
+            });
+          }
         }
       }),
     ).pipe(Effect.ignoreCause, Effect.forkIn(scope));

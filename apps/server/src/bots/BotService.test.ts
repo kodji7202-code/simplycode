@@ -14,10 +14,12 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as PubSub from "effect/PubSub";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -30,6 +32,7 @@ import * as ServerConfig from "../config.ts";
 import * as ScheduledTasks from "../scheduledTasks/ScheduledTaskService.ts";
 import * as BotStore from "./BotStore.ts";
 import * as BotService from "./BotService.ts";
+import * as RunReportService from "./RunReportService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { layer as budgetLayer, UnattendedBudgetService } from "./UnattendedBudgetService.ts";
 import {
@@ -133,6 +136,10 @@ const withService = <A, E>(
     | Path.Path
     | Scope.Scope
   >,
+  extras?: {
+    readonly threadManagement?: Layer.Layer<ThreadManagementService.ThreadManagementService>;
+    readonly reports?: Layer.Layer<RunReportService.RunReportService>;
+  },
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -203,7 +210,8 @@ const withService = <A, E>(
           threadLaunchMock,
           orchestratorMock,
           projectStoreMock,
-          threadManagementMock,
+          extras?.threadManagement ?? threadManagementMock,
+          ...(extras?.reports === undefined ? [] : [extras.reports]),
         ),
       ),
     );
@@ -304,6 +312,109 @@ it.effect("runNow launches with the wrapped prompt, bot mode and a bot tag", () 
     }),
   );
 });
+
+it.effect("publishes a report when a manual bot run finishes", () =>
+  Effect.gen(function* () {
+    const seen = harness();
+    const published = yield* Deferred.make<Record<string, unknown>>();
+    const messageId = "bot-message:bot-run:night-watch:cmd-report";
+    const terminalRun = {
+      id: "run-1",
+      threadId: "thread-1",
+      userMessageId: messageId,
+      status: "completed",
+    };
+    const threadManagementTerminal = Layer.mock(ThreadManagementService.ThreadManagementService)({
+      getProjectThreadRecords: (_thread, keys) =>
+        Effect.succeed(
+          keys.includes("turnItems" as never)
+            ? ({ turnItems: [{ text: "All done, shipped the release." }] } as never)
+            : ({ runs: [terminalRun] } as never),
+        ),
+      waitForThread: () => Effect.succeed({ run: terminalRun } as never),
+    });
+    const reportsMock = Layer.mock(RunReportService.RunReportService)({
+      notifications: (yield* PubSub.unbounded<never>()) as never,
+      publish: (input) =>
+        Effect.as(Deferred.complete(published, Effect.succeed(input as Record<string, unknown>)), {
+          report: {},
+          deduped: false,
+        } as never),
+    });
+    yield* withService(
+      [],
+      seen,
+      Effect.gen(function* () {
+        const service = yield* BotService.BotService;
+        const store = yield* BotStore.BotStore;
+        yield* store.write(profileFixture("night-watch"));
+        const result = yield* service.runNow({
+          id: "night-watch" as never,
+          prompt: "Check it.",
+          commandId: "cmd-report" as never,
+        });
+        const input = yield* Deferred.await(published);
+        expect(input.sourceKind).toBe("bot");
+        expect(input.sourceId).toBe("night-watch");
+        expect(input.outcome).toBe("delivered");
+        expect(input.summary).toBe("All done, shipped the release.");
+        expect(input.dedupeKey).toBe(`bot:night-watch:${messageId}`);
+        expect(input.botId).toBe("night-watch");
+        expect(input.threadId).toBe(result.threadId);
+      }),
+      { threadManagement: threadManagementTerminal, reports: reportsMock },
+    );
+  }),
+);
+
+it.effect("reports a silent completion with a completion summary, not a failure one", () =>
+  Effect.gen(function* () {
+    const seen = harness();
+    const published = yield* Deferred.make<Record<string, unknown>>();
+    const messageId = "bot-message:bot-run:night-watch:cmd-silent";
+    const terminalRun = {
+      id: "run-1",
+      threadId: "thread-1",
+      userMessageId: messageId,
+      status: "completed",
+    };
+    const threadManagementTerminal = Layer.mock(ThreadManagementService.ThreadManagementService)({
+      getProjectThreadRecords: (_thread, keys) =>
+        Effect.succeed(
+          keys.includes("turnItems" as never)
+            ? ({ turnItems: [] } as never)
+            : ({ runs: [terminalRun] } as never),
+        ),
+      waitForThread: () => Effect.succeed({ run: terminalRun } as never),
+    });
+    const reportsMock = Layer.mock(RunReportService.RunReportService)({
+      notifications: (yield* PubSub.unbounded<never>()) as never,
+      publish: (input) =>
+        Effect.as(Deferred.complete(published, Effect.succeed(input as Record<string, unknown>)), {
+          report: {},
+          deduped: false,
+        } as never),
+    });
+    yield* withService(
+      [],
+      seen,
+      Effect.gen(function* () {
+        const service = yield* BotService.BotService;
+        const store = yield* BotStore.BotStore;
+        yield* store.write(profileFixture("night-watch"));
+        yield* service.runNow({
+          id: "night-watch" as never,
+          prompt: "Check it.",
+          commandId: "cmd-silent" as never,
+        });
+        const input = yield* Deferred.await(published);
+        expect(input.outcome).not.toBe("failed");
+        expect(input.summary).toBe("Night Watch finished without a text response.");
+      }),
+      { threadManagement: threadManagementTerminal, reports: reportsMock },
+    );
+  }),
+);
 
 it.effect("replays a runNow commandId into the same thread", () => {
   const seen = harness();
