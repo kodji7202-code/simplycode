@@ -168,6 +168,7 @@ function ReportRow({
                   : choice;
                 return (
                   <Button
+                    // oxlint-disable-next-line react/no-array-index-key -- declared choices never reorder and the buttons hold no state
                     key={`${choiceIndex}:${choice}`}
                     size="sm"
                     variant="outline"

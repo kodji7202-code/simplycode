@@ -332,11 +332,10 @@ export const layer = Layer.effect(
               : {}),
           }).pipe(Effect.ignore);
         }
-        // Questions answered anywhere — the report button, the Workflows page or
-        // the agent thread — simply vanish from the next snapshot, and answering
-        // a closed question is a silent no-op. Retire the buttons by clearing
-        // the choices: none render, and the merge path can refill them if the
-        // same question ever reopens.
+        // Questions answered anywhere vanish from the next snapshot, and
+        // answering a closed question is a silent no-op. Retire the buttons
+        // by clearing the choices: none render, and the merge path refills
+        // them if the same question ever reopens.
         const openQuestionKeys = new Set(
           snapshot.questions.map((question) => `${question.runId}:${question.name}`),
         );
